@@ -101,9 +101,6 @@ private struct DescriptionSectionBody: View {
         if TranslationError.unableToIdentifyLanguage ~= error {
             return "无法识别这段描述的语言，请稍后重试。"
         }
-        if TranslationError.notInstalled ~= error {
-            return "尚未下载中文语言包。请在系统弹出的提示中允许下载，完成后重试。"
-        }
         if TranslationError.unsupportedLanguagePairing ~= error {
             return "系统不支持该语言到中文的翻译。"
         }
@@ -112,9 +109,6 @@ private struct DescriptionSectionBody: View {
         }
         if TranslationError.unsupportedTargetLanguage ~= error {
             return "系统不支持所选的中文变体。"
-        }
-        if TranslationError.alreadyCancelled ~= error {
-            return "翻译已取消，可重试。"
         }
         if TranslationError.nothingToTranslate ~= error {
             return "没有可翻译的内容。"
