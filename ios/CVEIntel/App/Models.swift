@@ -68,6 +68,31 @@ import SwiftData
         receivedAt = notice.date
         isRead = false
     }
+
+    init(cveId: String, cna: String, summary: String, severity: String, receivedAt: Date, isRead: Bool) {
+        self.cveId = cveId
+        self.cna = cna
+        self.summary = summary
+        self.severity = severity.uppercased()
+        self.receivedAt = receivedAt
+        self.isRead = isRead
+    }
+}
+
+/// Recent search terms, kept without a size limit so the full search history
+/// can be reviewed and exported.
+@Model final class SearchRecord {
+    @Attribute(.unique) var key: String
+    var term: String
+    var at: Date
+    var count: Int
+
+    init(term: String, at: Date = Date(), count: Int = 1) {
+        self.term = term
+        key = term.lowercased()
+        self.at = at
+        self.count = count
+    }
 }
 
 @Model final class CachedTranslation {
@@ -196,10 +221,11 @@ enum ActivityGroup: String, CaseIterable, Identifiable {
     var changed: String
     var snapshot: Data
 
-    init(key: String, cveId: String, revision: Date?, digest: String, changed: String, snapshot: Data) {
+    init(key: String, cveId: String, revision: Date?, digest: String, changed: String, snapshot: Data,
+         capturedAt: Date = Date()) {
         self.key = key
         self.cveId = cveId
-        capturedAt = Date()
+        self.capturedAt = capturedAt
         self.revision = revision
         self.digest = digest
         self.changed = changed

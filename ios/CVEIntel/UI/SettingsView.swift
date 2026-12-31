@@ -89,16 +89,28 @@ struct SettingsView: View {
             }
             Section("本机存储") {
                 LabeledContent("收藏详情", value: "\(library.stored.values.filter { $0.favoriteAt != nil }.count) 条")
-                LabeledContent("详情快照", value: ByteCountFormatter.string(
-                    fromByteCount: Int64(library.stored.values.reduce(0) { $0 + $1.snapshot.count }), countStyle: .file))
+                LabeledContent("详情快照", value: "\(library.stored.count) 条 · \(size(library.stored.values.reduce(0) { $0 + $1.snapshot.count }))")
+                LabeledContent("历史快照", value: "\(library.revisions.values.reduce(0) { $0 + $1.count }) 版")
+                LabeledContent("通知历史", value: "\(library.history.count) 条")
+                LabeledContent("活动记录", value: "\(library.activity.count) 条")
+                LabeledContent("搜索历史", value: "\(library.searches.count) 条")
+                LabeledContent("译文缓存", value: "\(library.translations.count) 条")
                 Button("清理通知详情缓存", role: .destructive) { confirmClear = true }
                     .disabled(!library.stored.values.contains { $0.fromNotification })
             }
             Section {
+                NavigationLink { StatsView() } label: {
+                    Label("统计看板", systemImage: "chart.bar.xaxis")
+                }
                 NavigationLink {
                     RecordsView()
                 } label: {
                     LabeledContent("活动记录", value: "\(library.activity.count) 条")
+                }
+                NavigationLink {
+                    SearchHistoryView()
+                } label: {
+                    LabeledContent("搜索历史", value: "\(library.searches.count) 条")
                 }
                 if let exportURL {
                     ShareLink(item: exportURL) {
@@ -113,7 +125,7 @@ struct SettingsView: View {
             } header: {
                 Text("记录与数据")
             } footer: {
-                Text("备份文件包含收藏、标签、备注、关注规则、通知设置和最近的活动记录，不包含同步密钥与设备令牌。导入按时间合并，不会删除本机更新的数据。")
+                Text("所有记录不设条数上限。备份文件包含全部收藏、标签、备注、关注规则、通知设置、通知历史、快照版本、搜索历史和活动记录，不包含同步密钥与设备令牌。导入按主键和时间合并，不会删除本机更新的数据。")
             }
             Section {
                 NavigationLink("数据源与连接检查") { SourceView() }
@@ -134,6 +146,8 @@ struct SettingsView: View {
             } header: { Text("模拟器调试") }
 #endif
         }
+        .scrollContentBackground(.hidden)
+        .background(Color.canvas)
         .navigationTitle("设置")
         .onAppear { exportURL = try? library.writeBackupFile() }
         .fileImporter(isPresented: $showImport, allowedContentTypes: [.json]) { result in
@@ -162,6 +176,10 @@ struct SettingsView: View {
         } message: {
             Text("保留收藏、标签、备注和通知历史。其他通知详情需联网重新加载。")
         }
+    }
+
+    private func size(_ bytes: Int) -> String {
+        ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file)
     }
 }
 

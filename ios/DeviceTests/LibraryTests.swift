@@ -87,4 +87,42 @@ final class LibraryTests: XCTestCase {
         reopened.setNotifications(false)
         XCTAssertTrue(reopened.subscription(token: "abcd").cnas.isEmpty)
     }
+
+    @MainActor func testSearchHistoryAndBackupRoundTrip() async throws {
+        let container = try Library.makeContainer(inMemory: true)
+        let library = try Library(container: container)
+        library.recordSearch("WebKit")
+        library.recordSearch("webkit")
+        XCTAssertEqual(library.searches.count, 1)
+        XCTAssertEqual(library.searches.first?.count, 2)
+
+        var item = CVE(id: "CVE-2024-1020", summary: "First", cna: "Example", cvss: 7.5)
+        library.toggleFavorite(item)
+        item.cvss = 9.1
+        item.kev = true
+        item.summary = "Revised"
+        item.updated = Date()
+        library.cache(item)
+        XCTAssertEqual(library.snapshotRevisions(for: item.id).count, 1)
+        let notice = try XCTUnwrap(PushNotice([
+            "cveId": item.id, "cna": item.cna, "severity": "CRITICAL",
+            "summary": "Alert", "route": "cveintel://cve/" + item.id
+        ], date: Date()))
+        library.receive(notice, opened: false)
+
+        let data = try library.exportBackup()
+        let target = try Library(container: Library.makeContainer(inMemory: true))
+        let summary = try target.importBackup(data)
+        XCTAssertTrue(summary.contains("收藏新增 1 条"))
+        XCTAssertTrue(summary.contains("快照新增 1 版"))
+        XCTAssertTrue(summary.contains("通知新增 1 条"))
+        XCTAssertEqual(target.searches.count, 1)
+        XCTAssertEqual(target.history[item.id]?.severity, "CRITICAL")
+        XCTAssertEqual(target.snapshotRevisions(for: item.id).count, 1)
+        XCTAssertEqual(target.activity.filter { $0.value == .escalated }.count, 1)
+        XCTAssertTrue(target.isFavorite(item.id))
+
+        target.clearSearches()
+        XCTAssertTrue(target.searches.isEmpty)
+    }
 }

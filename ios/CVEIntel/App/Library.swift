@@ -19,13 +19,14 @@ import SwiftData
     private(set) var activity: [ActivityRecord] = []
     private(set) var revisions: [String: [SnapshotRevision]] = [:]
     @ObservationIgnored private var revisionKeys: Set<String> = []
+    private(set) var searches: [SearchRecord] = []
     var failure: String?
     var pushed: PushNotice?
 
     static func makeContainer(inMemory: Bool = false) throws -> ModelContainer {
         let schema = Schema([StoredCVE.self, ReadCVE.self, FollowedCNA.self, NotificationRecord.self,
                              CachedTranslation.self, AppSettings.self,
-                             ActivityRecord.self, SnapshotRevision.self])
+                             ActivityRecord.self, SnapshotRevision.self, SearchRecord.self])
         return try ModelContainer(for: schema, configurations: [
             ModelConfiguration(schema: schema, isStoredInMemoryOnly: inMemory, cloudKitDatabase: .none)
         ])
@@ -62,6 +63,7 @@ import SwiftData
         for key in revisions.keys {
             revisions[key]?.sort { $0.capturedAt > $1.capturedAt }
         }
+        searches = try context.fetch(FetchDescriptor<SearchRecord>()).sorted { $0.at > $1.at }
     }
 
     // MARK: - Audit log
@@ -70,12 +72,6 @@ import SwiftData
         let record = ActivityRecord(kind: kind, cveId: cveId, cna: cna, title: title, detail: detail)
         context.insert(record)
         activity.insert(record, at: 0)
-        let limit = 3000
-        if activity.count > limit {
-            let overflow = Array(activity[limit...])
-            for item in overflow { context.delete(item) }
-            activity.removeSubrange(limit...)
-        }
         _ = save()
     }
 
@@ -86,6 +82,39 @@ import SwiftData
     }
 
     func snapshotRevisions(for id: String) -> [SnapshotRevision] { revisions[id] ?? [] }
+
+    // MARK: - Search history
+
+    func recordSearch(_ input: String) {
+        let term = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !term.isEmpty else { return }
+        let key = term.lowercased()
+        if let existing = searches.first(where: { $0.key == key }) {
+            existing.term = term
+            existing.at = Date()
+            existing.count += 1
+            _ = save()
+        } else {
+            let record = SearchRecord(term: term)
+            context.insert(record)
+            searches.append(record)
+            _ = save()
+        }
+        searches.sort { $0.at > $1.at }
+    }
+
+    func removeSearch(_ record: SearchRecord) {
+        context.delete(record)
+        searches.removeAll { $0.key == record.key }
+        _ = save()
+    }
+
+    func clearSearches() {
+        guard !searches.isEmpty else { return }
+        for record in searches { context.delete(record) }
+        searches.removeAll()
+        _ = save()
+    }
 
     @discardableResult
     func save() -> Bool {
@@ -169,26 +198,11 @@ import SwiftData
             revisionKeys.insert(key)
             revisions[previous.cveId, default: []].insert(revision, at: 0)
         }
-        trimRevisions(for: previous.cveId, tier: current.riskTier)
         if Risk.escalated(old: old, new: current) {
             log(.escalated, cveId: previous.cveId, cna: current.cna.isEmpty ? old.cna : current.cna,
                 title: "风险升级 \(previous.cveId) · \(current.riskTier.badge) \(current.riskTier.title)",
                 detail: changed)
         }
-    }
-
-    private func trimRevisions(for id: String, tier: RiskTier) {
-        guard var list = revisions[id] else { return }
-        let limit = tier.focused ? 10 : 3
-        guard list.count > limit else { return }
-        let baseline = list.removeLast()
-        let kept = Array(list.prefix(limit - 1)) + [baseline]
-        let keptKeys = Set(kept.map(\.key))
-        for revision in list where !keptKeys.contains(revision.key) {
-            context.delete(revision)
-            revisionKeys.remove(revision.key)
-        }
-        revisions[id] = kept.sorted { $0.capturedAt > $1.capturedAt }
     }
 
     private static func digest(_ data: Data) -> String {
@@ -321,17 +335,6 @@ import SwiftData
             context.insert(record)
             translationRecords[key] = record
         }
-        // Keep the cache bounded; drop the least recently used entries first.
-        let limit = 400
-        if translationRecords.count > limit {
-            let overflow = translationRecords.values.sorted { $0.savedAt < $1.savedAt }
-                .prefix(translationRecords.count - limit)
-            for record in overflow {
-                context.delete(record)
-                translationRecords.removeValue(forKey: record.key)
-                translations.removeValue(forKey: record.key)
-            }
-        }
         if save() {
             translations[key] = text
         } else {
@@ -374,12 +377,23 @@ import SwiftData
                                             quietEnabled: settings.quietEnabled, quietStart: settings.quietStart,
                                             quietEnd: settings.quietEnd, quietTimeZone: settings.quietTimeZone,
                                             autoTranslate: settings.autoTranslate)
-        let activityBackup = activity.prefix(500).map { item in
+        let activityBackup = activity.map { item in
             BackupActivity(at: item.at, kind: item.kind, cveId: item.cveId, cna: item.cna,
                            title: item.title, detail: item.detail)
         }
-        let bundle = BackupBundle(schemaVersion: 1, exportedAt: Date(), favorites: favorites,
-                                  follows: follows, settings: settingsBackup, activity: Array(activityBackup))
+        let noticeBackup = history.values.map { item in
+            BackupNotification(cveId: item.cveId, cna: item.cna, summary: item.summary,
+                               severity: item.severity, receivedAt: item.receivedAt, isRead: item.isRead)
+        }.sorted { $0.receivedAt > $1.receivedAt }
+        let revisionBackup = revisions.values.flatMap { $0 }.map { item in
+            BackupRevision(key: item.key, cveId: item.cveId, capturedAt: item.capturedAt,
+                           revision: item.revision, digest: item.digest, changed: item.changed,
+                           snapshot: item.snapshot)
+        }.sorted { $0.capturedAt > $1.capturedAt }
+        let searchBackup = searches.map { BackupSearch(term: $0.term, at: $0.at, count: $0.count) }
+        let bundle = BackupBundle(schemaVersion: 2, exportedAt: Date(), favorites: favorites,
+                                  follows: follows, settings: settingsBackup, activity: activityBackup,
+                                  notifications: noticeBackup, revisions: revisionBackup, searches: searchBackup)
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         encoder.dateEncodingStrategy = .iso8601
@@ -395,15 +409,16 @@ import SwiftData
 
     @discardableResult
     func importBackup(_ data: Data) throws -> String {
-        guard data.count <= 10_000_000 else { throw BackupError.tooLarge }
+        guard data.count <= 100_000_000 else { throw BackupError.tooLarge }
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         let bundle = try decoder.decode(BackupBundle.self, from: data)
-        guard bundle.schemaVersion == 1 else { throw BackupError.unsupported }
+        guard (1...2).contains(bundle.schemaVersion) else { throw BackupError.unsupported }
 
         var addedFavorites = 0, updatedFavorites = 0, addedFollows = 0, importedActivity = 0
+        var importedNotices = 0, importedRevisions = 0, importedSearches = 0
 
-        for item in bundle.favorites.prefix(5000) {
+        for item in bundle.favorites {
             guard CVE.isValidID(item.cveId), !item.snapshot.isEmpty,
                   let decoded = try? JSONDecoder().decode(CVE.self, from: item.snapshot) else { continue }
             if let existing = stored[item.cveId] {
@@ -431,7 +446,7 @@ import SwiftData
             }
         }
 
-        for item in bundle.follows.prefix(2000) {
+        for item in bundle.follows {
             let key = item.shortName.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !key.isEmpty else { continue }
             if let existing = follows[key] {
@@ -461,8 +476,7 @@ import SwiftData
         if settings.notificationsEnabled { settings.needsSync = true }
 
         var seen = Set(activity.map { "\($0.at.timeIntervalSince1970)#\($0.title)" })
-        for item in bundle.activity.suffix(500) {
-            guard activity.count < 3000 else { break }
+        for item in bundle.activity {
             let key = "\(item.at.timeIntervalSince1970)#\(item.title)"
             guard seen.insert(key).inserted else { continue }
             let record = ActivityRecord(kind: ActivityKind(rawValue: item.kind) ?? .other,
@@ -474,8 +488,59 @@ import SwiftData
         }
         activity.sort { $0.at > $1.at }
 
+        for item in bundle.notifications where CVE.isValidID(item.cveId) {
+            if let existing = history[item.cveId] {
+                if !existing.isRead && item.isRead {
+                    existing.isRead = true
+                    if read.insert(item.cveId).inserted { context.insert(ReadCVE(item.cveId)) }
+                }
+            } else {
+                let record = NotificationRecord(cveId: item.cveId, cna: item.cna, summary: item.summary,
+                                                severity: item.severity, receivedAt: item.receivedAt,
+                                                isRead: item.isRead)
+                context.insert(record)
+                history[item.cveId] = record
+                if item.isRead, read.insert(item.cveId).inserted {
+                    context.insert(ReadCVE(item.cveId))
+                }
+                importedNotices += 1
+            }
+        }
+
+        for item in bundle.revisions where CVE.isValidID(item.cveId) && !item.snapshot.isEmpty {
+            guard !revisionKeys.contains(item.key) else { continue }
+            let revision = SnapshotRevision(key: item.key, cveId: item.cveId, revision: item.revision,
+                                            digest: item.digest, changed: item.changed,
+                                            snapshot: item.snapshot, capturedAt: item.capturedAt)
+            context.insert(revision)
+            revisionKeys.insert(item.key)
+            revisions[item.cveId, default: []].append(revision)
+            importedRevisions += 1
+        }
+        for key in revisions.keys {
+            revisions[key]?.sort { $0.capturedAt > $1.capturedAt }
+        }
+
+        for item in bundle.searches {
+            let term = item.term.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !term.isEmpty else { continue }
+            let key = term.lowercased()
+            if let existing = searches.first(where: { $0.key == key }) {
+                if item.at > existing.at {
+                    existing.at = item.at
+                    existing.count = max(existing.count, item.count)
+                }
+            } else {
+                let record = SearchRecord(term: term, at: item.at, count: max(item.count, 1))
+                context.insert(record)
+                searches.append(record)
+                importedSearches += 1
+            }
+        }
+        searches.sort { $0.at > $1.at }
+
         guard save() else { return "导入失败：无法保存到本机。" }
-        let summary = "收藏新增 \(addedFavorites) 条、更新 \(updatedFavorites) 条；关注新增 \(addedFollows) 个；记录新增 \(importedActivity) 条。"
+        let summary = "收藏新增 \(addedFavorites) 条、更新 \(updatedFavorites) 条；关注新增 \(addedFollows) 个；通知新增 \(importedNotices) 条；快照新增 \(importedRevisions) 版；搜索新增 \(importedSearches) 条；记录新增 \(importedActivity) 条。"
         log(.importData, title: "导入备份", detail: summary)
         return summary
     }

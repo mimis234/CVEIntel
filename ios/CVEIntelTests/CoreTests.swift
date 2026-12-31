@@ -221,4 +221,22 @@ final class CoreTests: XCTestCase {
         XCTAssertTrue(SnapshotDiff.changes(old: old, new: new).isEmpty)
         XCTAssertEqual(SnapshotDiff.summary(old: old, new: new), "内容已更新")
     }
+
+    func testTierFilterAndPriorityFactors() {
+        let p0 = CVE(id: "CVE-2024-4001", cvss: 9.8)
+        let p1 = CVE(id: "CVE-2024-4002", cvss: 7.4)
+        let p2 = CVE(id: "CVE-2024-4003", cvss: 5.2)
+        let filter = FeedFilter(tier: .p0)
+        XCTAssertEqual(filter.apply(to: [p1, p2, p0], follows: [], read: []).map(\.id), [p0.id])
+        XCTAssertTrue(filter.active)
+        let now = Date(timeIntervalSince1970: 10_000)
+        let factors = Risk.priorityFactors(cvss: 9.8, kev: true, epss: 0.2, followed: true,
+                                           published: Date(timeIntervalSince1970: 10_000 - 3600), now: now)
+        XCTAssertTrue(factors.contains("CVSS 9.8"))
+        XCTAssertTrue(factors.contains("KEV +2.0"))
+        XCTAssertTrue(factors.contains("已关注 CNA +0.5"))
+        XCTAssertTrue(factors.contains("7 天内发布 +0.5"))
+        XCTAssertFalse(Risk.priorityFactors(cvss: nil, kev: nil, epss: nil, followed: false,
+                                            published: nil, now: now).contains("KEV +2.0"))
+    }
 }

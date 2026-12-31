@@ -10,6 +10,10 @@ extension Color {
     }
 
     static let intel = Color.ink(light: 0x006963, dark: 0x50DAC4)
+    /// Page background behind lists and cards.
+    static let canvas = Color.ink(light: 0xF2F4F7, dark: 0x090D12)
+    static let card = Color.ink(light: 0xFFFFFF, dark: 0x141A22)
+    static let cardStroke = Color.ink(light: 0xE2E7EE, dark: 0x252F3B)
 }
 
 extension Severity {
@@ -24,12 +28,83 @@ extension Severity {
     }
 }
 
+extension RiskTier {
+    var tint: Color {
+        switch self {
+        case .p0: return Severity.critical.tint
+        case .p1: return Severity.high.tint
+        case .p2: return Severity.medium.tint
+        case .p3: return Severity.low.tint
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .p0: return "exclamationmark.octagon.fill"
+        case .p1: return "exclamationmark.triangle.fill"
+        case .p2: return "circle.lefthalf.filled"
+        case .p3: return "checkmark.circle"
+        }
+    }
+
+    /// Dark gradient used for hero headers. Kept dark in both appearances so
+    /// white text stays readable.
+    var heroGradient: LinearGradient {
+        switch self {
+        case .p0:
+            return LinearGradient(colors: [Color(red: 0.30, green: 0.04, blue: 0.12),
+                                           Color(red: 0.58, green: 0.09, blue: 0.21)],
+                                  startPoint: .topLeading, endPoint: .bottomTrailing)
+        case .p1:
+            return LinearGradient(colors: [Color(red: 0.25, green: 0.11, blue: 0.03),
+                                           Color(red: 0.50, green: 0.25, blue: 0.06)],
+                                  startPoint: .topLeading, endPoint: .bottomTrailing)
+        case .p2:
+            return LinearGradient(colors: [Color(red: 0.11, green: 0.09, blue: 0.28),
+                                           Color(red: 0.25, green: 0.20, blue: 0.52)],
+                                  startPoint: .topLeading, endPoint: .bottomTrailing)
+        case .p3:
+            return LinearGradient(colors: [Color(red: 0.03, green: 0.16, blue: 0.20),
+                                           Color(red: 0.04, green: 0.32, blue: 0.30)],
+                                  startPoint: .topLeading, endPoint: .bottomTrailing)
+        }
+    }
+}
+
 extension CVE {
     var scoreText: String { cvss?.formatted(.number.precision(.fractionLength(1))) ?? "—" }
     var probabilityText: String {
         guard let epss else { return "—" }
         if epss > 0, epss < 0.0001 { return "<0.01%" }
         return epss.formatted(.percent.precision(.fractionLength(0...2)))
+    }
+}
+
+extension String {
+    /// Splits the free-form tags field on common separators.
+    var tagList: [String] {
+        split(whereSeparator: { ",，;；\n".contains($0) })
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+    }
+}
+
+struct CardBackground: ViewModifier {
+    var radius: CGFloat = 20
+
+    func body(content: Content) -> some View {
+        content
+            .background(Color.card, in: RoundedRectangle(cornerRadius: radius, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: radius, style: .continuous)
+                    .strokeBorder(Color.cardStroke, lineWidth: 0.8)
+            )
+    }
+}
+
+extension View {
+    func card(radius: CGFloat = 20) -> some View {
+        modifier(CardBackground(radius: radius))
     }
 }
 
@@ -45,7 +120,7 @@ struct SeverityBadge: View {
         .font(.system(.caption, design: .rounded, weight: .bold))
         .foregroundStyle(severity.tint)
         .padding(.vertical, 4).padding(.horizontal, 8)
-        .background(severity.tint.opacity(0.10), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+        .background(severity.tint.opacity(0.11), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
         .fixedSize()
         .accessibilityElement(children: .combine)
     }
@@ -55,21 +130,112 @@ struct RiskBadge: View {
     let tier: RiskTier
 
     var body: some View {
-        Text("\(tier.badge) \(tier.title)")
-            .font(.system(.caption2, design: .rounded, weight: .bold))
-            .foregroundStyle(tint)
-            .padding(.vertical, 3).padding(.horizontal, 6)
-            .background(tint.opacity(0.12), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-            .fixedSize()
-            .accessibilityLabel("处置优先级 \(tier.badge) \(tier.title)")
+        HStack(spacing: 4) {
+            Image(systemName: tier.icon).font(.system(size: 9, weight: .bold))
+            Text("\(tier.badge) \(tier.title)")
+        }
+        .font(.system(.caption2, design: .rounded, weight: .bold))
+        .foregroundStyle(tier.tint)
+        .padding(.vertical, 4).padding(.horizontal, 7)
+        .background(tier.tint.opacity(0.13), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+        .fixedSize()
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("处置优先级 \(tier.badge) \(tier.title)")
     }
+}
 
-    private var tint: Color {
-        switch tier {
-        case .p0: return Severity.critical.tint
-        case .p1: return Severity.high.tint
-        case .p2: return Severity.medium.tint
-        case .p3: return Severity.low.tint
+/// Translucent tag used on dark gradient hero cards.
+struct HeroTag: View {
+    let text: String
+    var icon: String? = nil
+
+    var body: some View {
+        HStack(spacing: 4) {
+            if let icon { Image(systemName: icon).font(.system(size: 10, weight: .bold)) }
+            Text(text)
+        }
+        .font(.system(.caption, design: .rounded, weight: .bold))
+        .foregroundStyle(.white)
+        .padding(.vertical, 5).padding(.horizontal, 9)
+        .background(Color.white.opacity(0.16), in: Capsule())
+        .fixedSize()
+    }
+}
+
+struct FilterChip: View {
+    let title: String
+    var icon: String? = nil
+    let selected: Bool
+    var tint: Color = .intel
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 5) {
+                if let icon { Image(systemName: icon).font(.caption.weight(.semibold)) }
+                Text(title)
+            }
+            .font(.subheadline.weight(.semibold))
+            .padding(.horizontal, 13).padding(.vertical, 8)
+            .foregroundStyle(selected ? Color.white : Color.primary)
+            .background(selected ? tint : Color.card, in: Capsule())
+            .overlay(Capsule().strokeBorder(selected ? Color.clear : Color.cardStroke, lineWidth: 0.8))
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+}
+
+struct StatTile: View {
+    let value: String
+    let label: String
+    let tint: Color
+    var icon: String? = nil
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            HStack(spacing: 5) {
+                if let icon {
+                    Image(systemName: icon)
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(tint)
+                }
+                Text(label)
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            Text(value)
+                .font(.system(.title2, design: .rounded, weight: .bold))
+                .monospacedDigit()
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(12)
+        .background(tint.opacity(0.09), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .accessibilityElement(children: .combine)
+    }
+}
+
+struct TagPills: View {
+    let tags: [String]
+    var tint: Color = .intel
+
+    var body: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 6) {
+                ForEach(tags, id: \.self) { tag in
+                    Text(tag)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(tint)
+                        .padding(.vertical, 4).padding(.horizontal, 8)
+                        .background(tint.opacity(0.11), in: Capsule())
+                }
+            }
         }
     }
 }
@@ -82,10 +248,11 @@ struct CVERow: View {
 
     var body: some View {
         let isRead = library.read.contains(item.id)
+        let tier = item.riskTier
         VStack(alignment: .leading, spacing: 8) {
             ViewThatFits(in: .horizontal) {
-                HStack(spacing: 8) { number.fixedSize(); Spacer(minLength: 0); badge }
-                VStack(alignment: .leading, spacing: 6) { number; badge }
+                HStack(spacing: 8) { number(isRead: isRead).fixedSize(); Spacer(minLength: 0); badge }
+                VStack(alignment: .leading, spacing: 6) { number(isRead: isRead); badge }
             }
             if library.stored[item.id]?.withdrawn == true {
                 Label("已撤回 · 历史快照", systemImage: "exclamationmark.triangle")
@@ -107,17 +274,22 @@ struct CVERow: View {
                     .font(.caption).lineLimit(2).foregroundStyle(Color.intel)
             }
         }
-        .padding(.vertical, 8)
+        .padding(.vertical, 9)
+        .padding(.leading, 12)
+        .background(alignment: .leading) {
+            Capsule()
+                .fill(tier.tint.opacity(tier.focused ? 0.85 : 0.22))
+                .frame(width: 3.5)
+        }
         .accessibilityElement(children: .combine)
     }
 
-    private var number: some View {
+    private func number(isRead: Bool) -> some View {
         HStack(spacing: 6) {
-            let read = library.read.contains(item.id)
-            Circle().fill(read ? Color.clear : Color.intel).frame(width: 6, height: 6)
-                .accessibilityLabel(read ? "已读" : "未读")
+            Circle().fill(isRead ? Color.clear : Color.intel).frame(width: 6, height: 6)
+                .accessibilityLabel(isRead ? "已读" : "未读")
             Text(item.id).font(.system(.subheadline, design: .monospaced, weight: .bold))
-                .foregroundStyle(read ? Color.secondary : .primary)
+                .foregroundStyle(isRead ? Color.secondary : .primary)
             if library.isFavorite(item.id) {
                 Image(systemName: "bookmark.fill").font(.caption2).foregroundStyle(Color.intel)
                     .accessibilityLabel("已收藏")
@@ -196,6 +368,20 @@ struct CVELink: View {
                 .tint(saved ? Color.red : Color.intel)
             }
         }
+        .contextMenu {
+            if !provisional {
+                Button {
+                    library.toggleFavorite(item)
+                } label: {
+                    Label(saved ? "取消收藏" : "收藏", systemImage: saved ? "bookmark.slash" : "bookmark.fill")
+                }
+            }
+            Button {
+                UIPasteboard.general.string = item.id
+            } label: {
+                Label("复制 CVE 编号", systemImage: "doc.on.doc")
+            }
+        }
     }
 }
 
@@ -210,7 +396,7 @@ struct FollowButton: View {
             library.toggleFollow(shortName, name: name)
         } label: {
             Label(following ? "已关注" : "关注", systemImage: following ? "checkmark" : "plus")
-                .font(.subheadline.weight(.medium))
+                .font(.subheadline.weight(.semibold))
                 .fixedSize()
         }
         .buttonStyle(.bordered)

@@ -4,19 +4,22 @@ struct FeedView: View {
     @Environment(Library.self) private var library
     var search = false
     var cna: CNA?
-    @State private var query = ""
+    private let initialQuery: String
+    @State private var query: String
     @State private var submitted = ""
     @State private var filter: FeedFilter
     @State private var showTextFilter = false
     @State private var searchResults = FeedSession()
     @State private var searchTask: Task<Void, Never>?
 
-    init(search: Bool = false, cna: CNA? = nil) {
+    init(search: Bool = false, cna: CNA? = nil, initialQuery: String = "") {
         self.search = search
         self.cna = cna
+        self.initialQuery = initialQuery
         // The home feed opens on the focused view: critical and high only, risk first.
         let focused = cna == nil && !search
         _filter = State(initialValue: FeedFilter(order: focused ? .risk : .published, focus: focused))
+        _query = State(initialValue: initialQuery)
     }
 
     private var session: FeedSession { search ? searchResults : library.latest }
@@ -32,6 +35,8 @@ struct FeedView: View {
     private var visible: [CVE] {
         filter.apply(to: candidates, follows: Set(library.follows.keys), read: library.read)
     }
+    private var focusedCount: Int { candidates.filter { $0.riskTier.focused }.count }
+    private var unreadNotices: Int { library.history.values.filter { !$0.isRead }.count }
     private var localMatches: [CVE] {
         guard cna != nil || (search && !term.isEmpty) else { return [] }
         let remote = Set(pages.items.map(\.id))
@@ -57,6 +62,9 @@ struct FeedView: View {
                     .onChange(of: query) { _, _ in
                         if term != submitted { reset() }
                     }
+                    .onAppear {
+                        if !initialQuery.isEmpty, submitted.isEmpty, term == initialQuery { submit() }
+                    }
             } else {
                 list.onAppear {
                     if session.refreshed == nil, !session.loading { Task { await load(0) } }
@@ -71,9 +79,15 @@ struct FeedView: View {
                 filters
                 if home {
                     NavigationLink {
+                        StatsView()
+                    } label: {
+                        Image(systemName: "chart.bar.xaxis")
+                            .accessibilityLabel("统计看板")
+                    }
+                    NavigationLink {
                         HistoryView()
                     } label: {
-                        Image(systemName: library.history.values.contains(where: { !$0.isRead }) ? "bell.badge.fill" : "bell")
+                        Image(systemName: unreadNotices > 0 ? "bell.badge.fill" : "bell")
                             .accessibilityLabel("通知历史")
                     }
                 }
@@ -87,34 +101,22 @@ struct FeedView: View {
         return List {
             if let cna { cnaHeader(cna) }
             if home {
-                RiskOverview(items: pages.items, selected: $filter.severity,
+                RiskOverview(items: pages.items, selected: $filter.severity, tier: $filter.tier,
                              busy: session.loading, pending: session.provisional.count,
-                             refreshed: session.refreshed, failed: session.error != nil)
-                    .listRowInsets(EdgeInsets())
+                             refreshed: session.refreshed, failed: session.error != nil,
+                             unread: unreadNotices)
+                    .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 6, trailing: 16))
                     .listRowBackground(Color.clear)
                     .listRowSeparator(.hidden)
             }
             if search && !browsing {
-                if term.isEmpty {
-                    Section {
-                        suggestion("CVE 编号", "CVE-2024-3094", "number")
-                        suggestion("弱点分类", "CWE-79", "square.stack.3d.up")
-                        suggestion("厂商或产品", "WebKit", "shippingbox")
-                    } header: {
-                        Text("搜索示例")
-                    } footer: {
-                        Label("输入时先查本机收藏、通知缓存和已加载的情报。提交后才会在线搜索。",
-                              systemImage: "lock")
-                    }
-                } else {
-                    Button { submit() } label: {
-                        Label("在线搜索“\(term)”", systemImage: "magnifyingglass")
-                    }
-                }
+                searchHome
             }
             if !local.isEmpty {
-                Section("本地匹配") {
+                Section {
                     ForEach(local) { item in CVELink(item: item) }
+                } header: {
+                    sectionHeader("本地匹配 · \(local.count) 条") { EmptyView() }
                 }
             }
             if browsing {
@@ -164,15 +166,9 @@ struct FeedView: View {
                         }
                     }
                 } header: {
-                    HStack {
-                        Text(waiting ? progressText : "\(filter.order.rawValue) · \(items.count) 条")
-                        Spacer()
-                        if !home, let refreshed = session.refreshed { Text(refreshed, style: .time) }
-                        if home && filter.active {
-                            Button("清除筛选") { clearFilters() }
-                        }
+                    sectionHeader(waiting ? progressText : "\(filter.order.rawValue) · \(items.count) 条") {
+                        headerTrailing
                     }
-                    .textCase(nil)
                 } footer: {
                     if !pages.items.isEmpty {
                         Text("筛选和排序适用于已加载的 \(pages.items.count) 条记录。\(search ? "关键词结果由 NVD 提供。" : "")")
@@ -181,23 +177,119 @@ struct FeedView: View {
             }
         }
         .listStyle(.insetGrouped)
+        .scrollContentBackground(.hidden)
+        .background(Color.canvas)
         .listSectionSpacing(14)
         .scrollDismissesKeyboard(.interactively)
         .refreshable { await refresh() }
     }
 
+    @ViewBuilder private var headerTrailing: some View {
+        if home && filter.active {
+            Button("清除筛选") { clearFilters() }
+        } else if !home, let refreshed = session.refreshed {
+            Text(refreshed, style: .time)
+        }
+    }
+
+    private func sectionHeader<Trailing: View>(_ title: String,
+                                               @ViewBuilder trailing: () -> Trailing) -> some View {
+        HStack {
+            Text(title)
+            Spacer()
+            trailing()
+        }
+        .textCase(nil)
+    }
+
+    @ViewBuilder private var searchHome: some View {
+        if term.isEmpty {
+            if !library.searches.isEmpty {
+                Section {
+                    ForEach(Array(library.searches.prefix(8)), id: \.key) { record in
+                        Button {
+                            query = record.term
+                            submit()
+                        } label: {
+                            HStack(spacing: 12) {
+                                Image(systemName: "clock.arrow.circlepath")
+                                    .foregroundStyle(Color.intel)
+                                    .frame(width: 24)
+                                Text(record.term)
+                                    .font(.subheadline.weight(.medium))
+                                    .foregroundStyle(.primary)
+                                    .lineLimit(1)
+                                Spacer(minLength: 6)
+                                Text("\(record.count) 次")
+                                    .font(.caption.monospacedDigit())
+                                    .foregroundStyle(.secondary)
+                            }
+                            .padding(.vertical, 2)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .swipeActions(edge: .trailing) {
+                            Button(role: .destructive) {
+                                library.removeSearch(record)
+                            } label: {
+                                Label("删除", systemImage: "trash")
+                            }
+                        }
+                    }
+                    if library.searches.count > 8 {
+                        NavigationLink {
+                            SearchHistoryView()
+                        } label: {
+                            LabeledContent("全部搜索历史", value: "\(library.searches.count) 条")
+                        }
+                    }
+                } header: {
+                    HStack {
+                        Text("最近搜索")
+                        Spacer()
+                        Button("清除") { library.clearSearches() }
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(Color.intel)
+                    }
+                    .textCase(nil)
+                }
+            }
+            Section {
+                suggestion("CVE 编号", "CVE-2024-3094", "number")
+                suggestion("弱点分类", "CWE-79", "square.stack.3d.up")
+                suggestion("厂商或产品", "WebKit", "shippingbox")
+            } header: {
+                Text("搜索示例")
+            } footer: {
+                Label("输入时先查本机收藏、通知缓存和已加载的情报。提交后才会在线搜索。",
+                      systemImage: "lock")
+            }
+        } else {
+            Button { submit() } label: {
+                Label("在线搜索“\(term)”", systemImage: "magnifyingglass")
+            }
+        }
+    }
+
     private func suggestion(_ title: String, _ value: String, _ icon: String) -> some View {
         Button { query = value } label: {
-            HStack {
-                Image(systemName: icon).frame(width: 28)
+            HStack(spacing: 12) {
+                Image(systemName: icon)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Color.intel)
+                    .frame(width: 32, height: 32)
+                    .background(Color.intel.opacity(0.1), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
                 VStack(alignment: .leading, spacing: 3) {
                     Text(value).font(.headline.monospaced()).foregroundStyle(.primary)
                     Text(title).font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
-                Image(systemName: "arrow.up.left")
-            }.padding(.vertical, 5)
+                Image(systemName: "arrow.up.left").foregroundStyle(.secondary)
+            }
+            .padding(.vertical, 5)
+            .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
     }
 
     private var progressText: String {
@@ -243,21 +335,34 @@ struct FeedView: View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
                 if home {
-                    chip("重点", icon: "exclamationmark.triangle.fill", selected: filter.focus) { filter.focus.toggle() }
-                    chip("全部", selected: !filter.focus && !filter.active) { showAll() }
+                    FilterChip(title: "重点 \(focusedCount)", icon: "exclamationmark.triangle.fill",
+                               selected: filter.focus, tint: Severity.critical.tint) { filter.focus.toggle() }
+                    FilterChip(title: "全部", selected: !filter.focus && !filter.active) { showAll() }
                 } else {
-                    chip("全部", selected: !filter.active) { clearFilters() }
+                    FilterChip(title: "全部", selected: !filter.active) { clearFilters() }
                 }
-                chip("KEV", icon: "bolt.fill", selected: filter.kevOnly) { filter.kevOnly.toggle() }
-                if !search { chip("已关注", icon: "star", selected: filter.following) { filter.following.toggle() } }
-                chip("未读", icon: "envelope", selected: filter.unread) { filter.unread.toggle() }
+                FilterChip(title: "KEV", icon: "bolt.fill", selected: filter.kevOnly,
+                           tint: Severity.high.tint) { filter.kevOnly.toggle() }
+                if !search {
+                    FilterChip(title: "已关注", icon: "star", selected: filter.following) { filter.following.toggle() }
+                }
+                FilterChip(title: "未读", icon: "envelope", selected: filter.unread) { filter.unread.toggle() }
+                if let tier = filter.tier {
+                    FilterChip(title: "\(tier.badge) \(tier.title) ×", selected: true, tint: tier.tint) {
+                        filter.tier = nil
+                    }
+                }
                 if let band = filter.severity {
-                    chip(band.title + " ×", selected: true) { filter.severity = nil }
+                    FilterChip(title: band.title + " ×", selected: true, tint: band.tint) {
+                        filter.severity = nil
+                    }
                 }
             }
             .padding(.vertical, 4)
+            .padding(.horizontal, 2)
         }
-        .listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
+        .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
+        .listRowBackground(Color.clear)
         .listRowSeparator(.hidden)
     }
 
@@ -276,27 +381,16 @@ struct FeedView: View {
         showTextFilter = false
     }
 
-    private func chip(_ title: String, icon: String? = nil, selected: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack(spacing: 5) {
-                if let icon { Image(systemName: icon).font(.caption) }
-                Text(title)
-            }
-                .font(.subheadline.weight(.semibold))
-                .padding(.horizontal, 13).padding(.vertical, 8)
-                .foregroundStyle(selected ? Color(uiColor: .systemBackground) : Color.primary)
-                .background(selected ? Color.intel : Color(uiColor: .secondarySystemGroupedBackground), in: Capsule())
-                .frame(minHeight: 44)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityAddTraits(selected ? .isSelected : [])
-    }
-
     private var filters: some View {
         Menu {
             Picker("排序", selection: $filter.order) {
                 ForEach(FeedOrder.allCases) { order in Text(order.rawValue).tag(order) }
+            }
+            Picker("处置优先级", selection: $filter.tier) {
+                Text("全部优先级").tag(nil as RiskTier?)
+                ForEach(RiskTier.allCases, id: \.self) { tier in
+                    Text("\(tier.badge) \(tier.title)").tag(Optional(tier))
+                }
             }
             Picker("严重性", selection: $filter.severity) {
                 Text("全部等级").tag(nil as Severity?)
@@ -326,6 +420,7 @@ struct FeedView: View {
 
     private func submit() {
         guard !term.isEmpty else { return }
+        library.recordSearch(term)
         reset()
         submitted = term
         searchTask = Task { await load(0) }
@@ -341,42 +436,78 @@ private struct RiskOverview: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     let items: [CVE]
     @Binding var selected: Severity?
+    @Binding var tier: RiskTier?
     let busy: Bool
     let pending: Int
     let refreshed: Date?
     let failed: Bool
+    let unread: Int
 
     private let bands: [Severity] = [.critical, .high, .medium, .low]
     private var loading: Bool { items.isEmpty && (busy || refreshed == nil) && !failed }
+    private var p0: Int { items.filter { $0.riskTier == .p0 }.count }
+    private var p1: Int { items.filter { $0.riskTier == .p1 }.count }
+    private var kev: Int { items.filter { $0.kev == true }.count }
 
     var body: some View {
         let counts = Dictionary(grouping: items) { Severity($0.severity) }.mapValues(\.count)
-        let columns = Array(repeating: GridItem(.flexible(), spacing: 6), count: typeSize.isAccessibilitySize ? 2 : 4)
-        VStack(alignment: .leading, spacing: 12) {
-            ViewThatFits(in: .horizontal) {
-                HStack {
-                    heading.fixedSize()
-                    Spacer(minLength: 8)
-                    status.fixedSize()
+        let columns = Array(repeating: GridItem(.flexible(), spacing: 8), count: typeSize.isAccessibilitySize ? 2 : 4)
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(alignment: .top, spacing: 10) {
+                VStack(alignment: .leading, spacing: 5) {
+                    Label("风险态势", systemImage: "waveform.path.ecg")
+                        .font(.headline)
+                        .accessibilityAddTraits(.isHeader)
+                    status
                 }
-                VStack(alignment: .leading, spacing: 6) { heading; status }
+                Spacer(minLength: 0)
+                ZStack {
+                    Circle().fill(Color.white.opacity(0.13)).frame(width: 38, height: 38)
+                    Image(systemName: "shield.lefthalf.filled")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(.white)
+                }
+                .accessibilityHidden(true)
             }
-            distribution(counts)
+
             LazyVGrid(columns: columns, spacing: 8) {
+                Button { toggleTier(.p0) } label: {
+                    heroTile("立即处置", value: loading ? "—" : "\(p0)", icon: RiskTier.p0.icon,
+                             tint: Severity.critical.tint, selected: tier == .p0)
+                }
+                .buttonStyle(.plain)
+                .disabled(items.isEmpty)
+                .accessibilityAddTraits(tier == .p0 ? .isSelected : [])
+
+                Button { toggleTier(.p1) } label: {
+                    heroTile("重点关注", value: loading ? "—" : "\(p1)", icon: RiskTier.p1.icon,
+                             tint: Severity.high.tint, selected: tier == .p1)
+                }
+                .buttonStyle(.plain)
+                .disabled(items.isEmpty)
+                .accessibilityAddTraits(tier == .p1 ? .isSelected : [])
+
+                heroTile("KEV 收录", value: loading ? "—" : "\(kev)", icon: "bolt.fill",
+                         tint: Color(red: 1, green: 0.43, blue: 0.53), selected: false)
+                heroTile("未读通知", value: "\(unread)", icon: "bell.fill",
+                         tint: Color(red: 0.45, green: 0.88, blue: 0.80), selected: false)
+            }
+
+            distribution(counts)
+
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6),
+                                     count: typeSize.isAccessibilitySize ? 2 : 4), spacing: 6) {
                 ForEach(bands) { band in
                     Button { toggle(band) } label: {
-                        VStack(spacing: 3) {
+                        HStack(spacing: 5) {
+                            Circle().fill(color(band)).frame(width: 7, height: 7)
+                            Text(band.title).font(.caption.weight(.semibold))
+                            Spacer(minLength: 0)
                             Text(loading || (failed && items.isEmpty) ? "—" : String(counts[band, default: 0]))
-                                .font(.system(.title2, design: .rounded, weight: .bold))
-                                .monospacedDigit()
-                            HStack(spacing: 5) {
-                                Circle().fill(color(band)).frame(width: 7, height: 7)
-                                Text(band.title).font(.caption.weight(.medium))
-                            }
+                                .font(.caption.weight(.bold).monospacedDigit())
                         }
-                        .frame(maxWidth: .infinity, minHeight: 48)
-                        .padding(.vertical, 4)
-                        .background(.white.opacity(selected == band ? 0.17 : 0), in: RoundedRectangle(cornerRadius: 12))
+                        .padding(.vertical, 7).padding(.horizontal, 8)
+                        .background(Color.white.opacity(selected == band ? 0.26 : 0.08), in: Capsule())
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
@@ -386,6 +517,7 @@ private struct RiskOverview: View {
                     .accessibilityAddTraits(selected == band ? .isSelected : [])
                 }
             }
+
             if counts[.unknown] != nil || counts[Severity.none] != nil {
                 HStack(spacing: 15) {
                     ForEach([Severity.unknown, Severity.none]) { band in
@@ -397,23 +529,47 @@ private struct RiskOverview: View {
                         }
                     }
                 }
-                .font(.caption).foregroundStyle(.white.opacity(0.85))
+                .font(.caption).foregroundStyle(Color.white.opacity(0.85))
             }
         }
         .padding(16)
         .foregroundStyle(.white)
         .background(
-            LinearGradient(colors: [Color(red: 0.055, green: 0.16, blue: 0.21),
-                                    Color(red: 0.025, green: 0.29, blue: 0.30)],
+            LinearGradient(colors: [Color(red: 0.045, green: 0.13, blue: 0.18),
+                                    Color(red: 0.02, green: 0.27, blue: 0.29)],
                            startPoint: .topLeading, endPoint: .bottomTrailing),
-            in: RoundedRectangle(cornerRadius: 22, style: .continuous)
+            in: RoundedRectangle(cornerRadius: 24, style: .continuous)
         )
+        .overlay(
+            RoundedRectangle(cornerRadius: 24, style: .continuous)
+                .strokeBorder(Color.white.opacity(0.08), lineWidth: 1)
+        )
+        .shadow(color: Color.black.opacity(0.16), radius: 16, x: 0, y: 8)
     }
 
-    private var heading: some View {
-        Label("风险分布", systemImage: "waveform.path.ecg")
-            .font(.subheadline.weight(.semibold))
-            .accessibilityAddTraits(.isHeader)
+    private func heroTile(_ title: String, value: String, icon: String, tint: Color, selected: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 4) {
+                Image(systemName: icon).font(.caption2.weight(.bold)).foregroundStyle(tint)
+                Text(title)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(Color.white.opacity(0.82))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
+            }
+            Text(value)
+                .font(.system(.title2, design: .rounded, weight: .bold))
+                .monospacedDigit()
+                .foregroundStyle(.white)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(11)
+        .background(Color.white.opacity(selected ? 0.24 : 0.10), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(selected ? tint : Color.clear, lineWidth: 1.5)
+        )
+        .accessibilityElement(children: .combine)
     }
 
     private var status: some View {
@@ -431,7 +587,7 @@ private struct RiskOverview: View {
             }
         }
         .font(.caption.monospacedDigit())
-        .foregroundStyle(.white.opacity(0.86))
+        .foregroundStyle(Color.white.opacity(0.86))
     }
 
     private func distribution(_ counts: [Severity: Int]) -> some View {
@@ -446,7 +602,7 @@ private struct RiskOverview: View {
             }
         }
         .frame(height: 6)
-        .background(.white.opacity(0.15))
+        .background(Color.white.opacity(0.15))
         .clipShape(Capsule())
         .accessibilityHidden(true)
     }
@@ -455,13 +611,17 @@ private struct RiskOverview: View {
         selected = selected == band ? nil : band
     }
 
+    private func toggleTier(_ value: RiskTier) {
+        tier = tier == value ? nil : value
+    }
+
     private func color(_ band: Severity) -> Color {
         switch band {
         case .critical: return Color(red: 1, green: 0.43, blue: 0.53)
         case .high: return Color(red: 1, green: 0.70, blue: 0.36)
         case .medium: return Color(red: 0.69, green: 0.64, blue: 1)
         case .low: return Color(red: 0.29, green: 0.86, blue: 0.72)
-        case .none, .unknown: return .white.opacity(0.52)
+        case .none, .unknown: return Color.white.opacity(0.52)
         }
     }
 }

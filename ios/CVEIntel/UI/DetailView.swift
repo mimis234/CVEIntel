@@ -46,8 +46,7 @@ struct DetailView: View {
                         }
                         if let record = library.stored[id] {
                             if !record.tags.isEmpty {
-                                Label(record.tags, systemImage: "tag")
-                                    .font(.subheadline).foregroundStyle(Color.intel)
+                                TagPills(tags: record.tags.tagList)
                             }
                             if !record.note.isEmpty { Text(record.note).lineSpacing(4).textSelection(.enabled) }
                         }
@@ -74,6 +73,8 @@ struct DetailView: View {
             }
         }
         .listStyle(.insetGrouped)
+        .scrollContentBackground(.hidden)
+        .background(Color.canvas)
         .listSectionSpacing(16)
         .navigationTitle(id)
         .navigationBarTitleDisplayMode(.inline)
@@ -88,6 +89,10 @@ struct DetailView: View {
                         .accessibilityLabel(copied ? "已复制" : "复制 CVE 编号")
                 }
                 if let item {
+                    ShareLink(item: shareText(item), subject: Text(item.id)) {
+                        Image(systemName: "square.and.arrow.up")
+                            .accessibilityLabel("分享漏洞摘要")
+                    }
                     let favorite = library.isFavorite(id)
                     Button {
                         if live == nil {
@@ -118,12 +123,19 @@ struct DetailView: View {
     }
 
     private func heading(_ item: CVE) -> some View {
-        Section {
-            VStack(alignment: .leading, spacing: 12) {
-                if live == nil, let date = library.stored[id]?.savedAt ?? snapshotDate {
-                    Label("离线快照 · \(date.formatted(date: .abbreviated, time: .shortened))", systemImage: "internaldrive")
-                        .font(.footnote.weight(.medium))
-                        .foregroundStyle(Color.intel)
+        let tier = item.riskTier
+        return Section {
+            VStack(alignment: .leading, spacing: 14) {
+                HStack(spacing: 8) {
+                    HeroTag(text: "\(tier.badge) \(tier.title)", icon: tier.icon)
+                    HeroTag(text: Severity(item.severity).title, icon: "gauge")
+                    if item.kev == true { HeroTag(text: "KEV", icon: "bolt.fill") }
+                    Spacer(minLength: 0)
+                    if library.isFavorite(id) {
+                        Image(systemName: "bookmark.fill")
+                            .foregroundStyle(.white)
+                            .accessibilityLabel("已收藏")
+                    }
                 }
                 // A record without a formal title may use the opening of its description.
                 if !item.title.isEmpty && !item.summary.hasPrefix(item.title) {
@@ -139,39 +151,70 @@ struct DetailView: View {
                         VStack(alignment: .leading, spacing: 4) { dates(item) }
                     }
                     .font(.caption.monospacedDigit())
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Color.white.opacity(0.74))
                 }
-                Divider()
+                if live == nil, let date = library.stored[id]?.savedAt ?? snapshotDate {
+                    Label("离线快照 · \(date.formatted(date: .abbreviated, time: .shortened))", systemImage: "internaldrive")
+                        .font(.footnote.weight(.medium))
+                        .foregroundStyle(Color.white.opacity(0.82))
+                }
+                Rectangle().fill(Color.white.opacity(0.16)).frame(height: 1)
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: 12) {
                         issuer(item).fixedSize(horizontal: true, vertical: false)
                         Spacer(minLength: 0)
-                        if !item.cna.isEmpty { FollowButton(shortName: item.cna) }
+                        if !item.cna.isEmpty { followAction(item.cna) }
                     }
                     VStack(alignment: .leading, spacing: 10) {
                         issuer(item)
-                        if !item.cna.isEmpty { FollowButton(shortName: item.cna) }
+                        if !item.cna.isEmpty { followAction(item.cna) }
                     }
                 }
             }
-            .padding(.vertical, 5)
+            .padding(18)
+            .foregroundStyle(.white)
+            .background(tier.heroGradient, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 24, style: .continuous)
+                    .strokeBorder(Color.white.opacity(0.08), lineWidth: 1)
+            )
+            .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 6, trailing: 16))
+            .listRowBackground(Color.clear)
+            .listRowSeparator(.hidden)
         }
+    }
+
+    private func followAction(_ cna: String) -> some View {
+        let following = library.follows[cna] != nil
+        return Button {
+            library.toggleFollow(cna)
+        } label: {
+            Label(following ? "已关注" : "关注", systemImage: following ? "checkmark" : "plus")
+                .font(.caption.weight(.bold))
+                .foregroundStyle(.white)
+                .padding(.vertical, 7).padding(.horizontal, 13)
+                .background(Color.white.opacity(following ? 0.10 : 0.20), in: Capsule())
+                .fixedSize()
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("\(following ? "取消关注" : "关注") \(cna)")
     }
 
     private func headline(_ title: String) -> some View {
         Text(title)
-            .font(.title3.weight(.semibold))
+            .font(.title3.weight(.bold))
             .lineSpacing(3)
+            .foregroundStyle(.white)
             .accessibilityAddTraits(.isHeader)
             .textSelection(.enabled)
     }
 
     @ViewBuilder private func dates(_ item: CVE) -> some View {
         if let published = item.published {
-            Text("发布 \(published.formatted(date: .numeric, time: .omitted))")
+            Label("发布 \(published.formatted(date: .numeric, time: .omitted))", systemImage: "calendar")
         }
         if let updated = item.updated {
-            Text("更新 \(updated.formatted(date: .numeric, time: .shortened))")
+            Label("更新 \(updated.formatted(date: .numeric, time: .shortened))", systemImage: "clock.arrow.circlepath")
         }
     }
 
@@ -179,19 +222,23 @@ struct DetailView: View {
         HStack(spacing: 10) {
             Image(systemName: "building.2.fill")
                 .font(.title3)
-                .foregroundStyle(Color.intel)
+                .foregroundStyle(.white)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
-                Text("发布机构 · CNA").font(.caption).foregroundStyle(.secondary)
+                Text("发布机构 · CNA").font(.caption).foregroundStyle(Color.white.opacity(0.68))
                 Text(item.cna.isEmpty ? "暂未提供" : item.cna)
                     .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.white)
             }
         }
         .accessibilityElement(children: .combine)
     }
 
     private func metrics(_ item: CVE) -> some View {
-        Section {
+        let factors = Risk.priorityFactors(cvss: item.cvss, kev: item.kev, epss: item.epss,
+                                           followed: library.follows[item.cna] != nil,
+                                           published: item.published)
+        return Section {
             VStack(alignment: .leading, spacing: 14) {
                 HStack(spacing: 6) {
                     Text("风险指标").font(.headline).accessibilityAddTraits(.isHeader)
@@ -214,6 +261,11 @@ struct DetailView: View {
                         exposure(item)
                         probability(item)
                     }
+                }
+                if !factors.isEmpty {
+                    Label("排序依据：" + factors.joined(separator: " · "), systemImage: "arrow.up.arrow.down")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
             }
             .padding(.vertical, 6)
@@ -287,8 +339,24 @@ struct DetailView: View {
     @ViewBuilder private func classifications(_ item: CVE) -> some View {
         if !item.products.isEmpty || !item.cwes.isEmpty || !item.cpes.isEmpty {
             Section("影响范围与分类") {
-                if !item.cwes.isEmpty { Text(item.cwes.joined(separator: " · ")).font(.subheadline.monospaced()) }
-                ForEach(item.products, id: \.self) { name in Text(name).font(.subheadline) }
+                if !item.cwes.isEmpty {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) {
+                            ForEach(item.cwes, id: \.self) { cwe in
+                                Text(cwe)
+                                    .font(.caption.weight(.semibold).monospaced())
+                                    .foregroundStyle(Color.intel)
+                                    .padding(.vertical, 4).padding(.horizontal, 8)
+                                    .background(Color.intel.opacity(0.1), in: Capsule())
+                            }
+                        }
+                    }
+                }
+                ForEach(item.products, id: \.self) { name in
+                    Label(name, systemImage: "shippingbox")
+                        .font(.subheadline)
+                        .labelStyle(.titleAndIcon)
+                }
                 if !item.cpes.isEmpty {
                     DisclosureGroup("CPE（\(item.cpes.count)）") {
                         ForEach(item.cpes, id: \.self) { cpe in
@@ -308,26 +376,46 @@ struct DetailView: View {
     private func revisions(_ item: CVE) -> some View {
         let list = library.snapshotRevisions(for: id)
         return Section {
-            ForEach(list, id: \.key) { revision in
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack(spacing: 8) {
-                        Text(revision.capturedAt.formatted(date: .abbreviated, time: .shortened))
-                            .font(.caption).foregroundStyle(.secondary)
-                        Spacer(minLength: 0)
-                        if revision.changed.contains("KEV") || revision.changed.contains("CVSS") {
-                            Label("风险变化", systemImage: "arrow.up.right.circle.fill")
-                                .font(.caption2.weight(.semibold))
-                                .foregroundStyle(Severity.critical.tint)
+            ForEach(list.indices, id: \.self) { index in
+                let revision = list[index]
+                let risky = revision.changed.contains("KEV") || revision.changed.contains("CVSS")
+                HStack(alignment: .top, spacing: 12) {
+                    VStack(spacing: 0) {
+                        Circle()
+                            .fill(risky ? Severity.critical.tint : Color.intel)
+                            .frame(width: 9, height: 9)
+                            .padding(.top, 5)
+                        if index < list.count - 1 {
+                            Rectangle()
+                                .fill(Color.cardStroke)
+                                .frame(width: 2, height: 42)
                         }
                     }
-                    Text(revision.changed).font(.subheadline)
+                    .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack(spacing: 8) {
+                            Text(revision.capturedAt.formatted(date: .abbreviated, time: .shortened))
+                                .font(.caption).foregroundStyle(.secondary)
+                            Spacer(minLength: 0)
+                            if risky {
+                                Label("风险变化", systemImage: "arrow.up.right.circle.fill")
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(Severity.critical.tint)
+                            }
+                        }
+                        Text(revision.changed).font(.subheadline)
+                        if let revised = revision.revision {
+                            Text("发布方修订 \(revised.formatted(date: .abbreviated, time: .shortened))")
+                                .font(.caption2).foregroundStyle(.secondary)
+                        }
+                    }
                 }
-                .padding(.vertical, 2)
+                .padding(.vertical, 4)
             }
         } header: {
             Text("更新记录 · \(list.count) 个历史版本")
         } footer: {
-            Text("保留最近的历史快照，用于对比发布方修订；风险升级会同时记入活动记录。")
+            Text("完整保留每次修订的快照，用于对比发布方修订；风险升级会同时记入活动记录。")
         }
     }
 
@@ -349,7 +437,13 @@ struct DetailView: View {
     private func reference(_ url: URL, official: Bool = false) -> some View {
         Link(destination: url) {
             HStack(spacing: 12) {
-                VStack(alignment: .leading, spacing: 4) {
+                Image(systemName: official ? "checkmark.seal.fill" : "link")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Color.intel)
+                    .frame(width: 32, height: 32)
+                    .background(Color.intel.opacity(0.1), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 3) {
                     Text(official ? "CVE 官方记录" : (url.host ?? "外部链接"))
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(official ? Color.intel : Color.primary)
@@ -372,6 +466,16 @@ struct DetailView: View {
                 Label("复制链接", systemImage: "doc.on.doc")
             }
         }
+    }
+
+    private func shareText(_ item: CVE) -> String {
+        var lines = ["\(item.id) · \(item.riskTier.badge) \(item.riskTier.title) · \(Severity(item.severity).title)"]
+        if let cvss = item.cvss { lines.append("CVSS \(item.scoreText)") }
+        if item.kev == true { lines.append("CISA KEV 已收录") }
+        if item.epss != nil { lines.append("EPSS \(item.probabilityText)") }
+        if !item.title.isEmpty { lines.append(item.title) }
+        lines.append("https://www.cve.org/CVERecord?id=\(item.id)")
+        return lines.joined(separator: "\n")
     }
 
     @MainActor private func reload(refresh: Bool = false) async {
@@ -411,6 +515,9 @@ private struct NotesView: View {
             Section("标签") {
                 TextField("多个标签用逗号分隔", text: $tags, axis: .vertical)
                     .lineLimit(1...4)
+                if !tags.tagList.isEmpty {
+                    TagPills(tags: tags.tagList)
+                }
             }
             Section {
                 TextEditor(text: $note).lineSpacing(4).frame(minHeight: 160)

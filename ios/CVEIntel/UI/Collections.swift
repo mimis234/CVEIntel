@@ -35,32 +35,79 @@ private struct CollectionEmptyState: View {
 }
 
 struct FavoritesView: View {
+    enum FavoriteSort: String, CaseIterable, Identifiable {
+        case recent = "最近收藏", risk = "风险优先", score = "CVSS 最高", published = "最新发布"
+        var id: String { rawValue }
+    }
+
     @Environment(Library.self) private var library
     @State private var query = ""
-    @State private var byScore = false
+    @State private var sort: FavoriteSort = .recent
     @State private var kevOnly = false
+    @State private var tag: String?
 
     private var word: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
-    private var order: String { byScore ? "CVSS 从高到低" : "最近收藏" }
+    private var favoriteRecords: [StoredCVE] {
+        library.stored.values.filter { $0.favoriteAt != nil }
+    }
+    private var allItems: [CVE] { favoriteRecords.compactMap(\.value) }
+    private var allTags: [String] {
+        var seen = Set<String>()
+        var result: [String] = []
+        for record in favoriteRecords {
+            for value in record.tags.tagList where seen.insert(value.lowercased()).inserted {
+                result.append(value)
+            }
+        }
+        return result.sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
+    }
 
     private var entries: [CVE] {
         let term = word
-        let records = library.stored.values.filter { $0.favoriteAt != nil }
-            .sorted { ($0.favoriteAt ?? .distantPast) > ($1.favoriteAt ?? .distantPast) }
-        let items = records.compactMap { record -> CVE? in
+        let selectedTag = tag
+        let records = favoriteRecords.sorted { ($0.favoriteAt ?? .distantPast) > ($1.favoriteAt ?? .distantPast) }
+        let filtered = records.compactMap { record -> CVE? in
             guard let item = record.value, !kevOnly || item.kev == true else { return nil }
+            if let selectedTag,
+               !record.tags.tagList.contains(where: { $0.caseInsensitiveCompare(selectedTag) == .orderedSame }) {
+                return nil
+            }
             guard term.isEmpty || item.matches(term) || record.tags.localizedCaseInsensitiveContains(term)
                     || record.note.localizedCaseInsensitiveContains(term) else { return nil }
             return item
         }
-        return byScore ? items.sorted { ($0.cvss ?? -1) > ($1.cvss ?? -1) } : items
+        switch sort {
+        case .recent:
+            return filtered
+        case .risk:
+            let follows = Set(library.follows.keys)
+            return filtered.sorted {
+                let left = Risk.priority(cvss: $0.cvss, kev: $0.kev, epss: $0.epss,
+                                         followed: follows.contains($0.cna), published: $0.published)
+                let right = Risk.priority(cvss: $1.cvss, kev: $1.kev, epss: $1.epss,
+                                          followed: follows.contains($1.cna), published: $1.published)
+                return left > right
+            }
+        case .score:
+            return filtered.sorted { ($0.cvss ?? -1) > ($1.cvss ?? -1) }
+        case .published:
+            return filtered.sorted { ($0.published ?? .distantPast) > ($1.published ?? .distantPast) }
+        }
     }
 
     var body: some View {
         let items = entries
+        let all = allItems
         List {
+            if !all.isEmpty {
+                summaryCard(all)
+                    .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 4, trailing: 16))
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
+                if !allTags.isEmpty { tagRow }
+            }
             if items.isEmpty {
-                if !word.isEmpty || kevOnly {
+                if !word.isEmpty || kevOnly || tag != nil {
                     CollectionEmptyState(
                         symbol: "magnifyingglass", title: "没有匹配的收藏",
                         message: kevOnly ? "当前只显示 CISA 已知遭利用漏洞目录（KEV）收录的收藏。" : "试试其他 CVE 编号、标签或备注。",
@@ -68,6 +115,7 @@ struct FavoritesView: View {
                     ) {
                         query = ""
                         kevOnly = false
+                        tag = nil
                     }
                 } else {
                     CollectionEmptyState(
@@ -83,7 +131,7 @@ struct FavoritesView: View {
                 } header: {
                     let count = Label("离线可读 · \(items.count) 条", systemImage: "arrow.down.circle.fill")
                         .foregroundStyle(Color.intel)
-                    let sorting = Text(kevOnly ? "仅 KEV · \(order)" : order)
+                    let sorting = Text(kevOnly ? "仅 KEV · \(sort.rawValue)" : sort.rawValue)
                     ViewThatFits(in: .horizontal) {
                         HStack(spacing: 8) {
                             count.fixedSize()
@@ -97,23 +145,68 @@ struct FavoritesView: View {
             }
         }
         .listStyle(.insetGrouped)
+        .scrollContentBackground(.hidden)
+        .background(Color.canvas)
         .scrollDismissesKeyboard(.interactively)
         .navigationTitle("收藏")
         .navigationDestination(for: CVEDestination.self) { $0.detail }
         .searchable(text: $query, prompt: "搜索漏洞、标签或备注")
         .toolbar {
             Menu {
-                Picker("排序", selection: $byScore) {
-                    Label("最近收藏", systemImage: "clock").tag(false)
-                    Label("CVSS 从高到低", systemImage: "arrow.down").tag(true)
+                Picker("排序", selection: $sort) {
+                    ForEach(FavoriteSort.allCases) { option in
+                        Text(option.rawValue).tag(option)
+                    }
                 }
                 Toggle("仅显示 KEV 收录项", isOn: $kevOnly)
             } label: {
                 Image(systemName: kevOnly ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
                     .accessibilityLabel("排序与筛选")
-                    .accessibilityValue(kevOnly ? "\(order)，仅显示 KEV 收录项" : order)
+                    .accessibilityValue(kevOnly ? "\(sort.rawValue)，仅显示 KEV 收录项" : sort.rawValue)
             }
         }
+    }
+
+    private func summaryCard(_ items: [CVE]) -> some View {
+        let p0 = items.filter { $0.riskTier == .p0 }.count
+        let p1 = items.filter { $0.riskTier == .p1 }.count
+        let kev = items.filter { $0.kev == true }.count
+        let columns = Array(repeating: GridItem(.flexible(), spacing: 8), count: 2)
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Label("收藏概览", systemImage: "bookmark.fill")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Color.intel)
+                Spacer()
+                Text("离线可读").font(.caption).foregroundStyle(.secondary)
+            }
+            LazyVGrid(columns: columns, spacing: 8) {
+                StatTile(value: "\(items.count)", label: "收藏总数", tint: .intel, icon: "bookmark")
+                StatTile(value: "\(p0)", label: "立即处置", tint: RiskTier.p0.tint, icon: RiskTier.p0.icon)
+                StatTile(value: "\(p1)", label: "重点关注", tint: RiskTier.p1.tint, icon: RiskTier.p1.icon)
+                StatTile(value: "\(kev)", label: "KEV 收录", tint: Severity.critical.tint, icon: "bolt.fill")
+            }
+        }
+        .padding(14)
+        .card()
+    }
+
+    private var tagRow: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                FilterChip(title: "全部标签", selected: tag == nil) { tag = nil }
+                ForEach(allTags, id: \.self) { value in
+                    FilterChip(title: value, icon: "tag", selected: tag == value) {
+                        tag = tag == value ? nil : value
+                    }
+                }
+            }
+            .padding(.vertical, 4)
+            .padding(.horizontal, 2)
+        }
+        .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
+        .listRowBackground(Color.clear)
+        .listRowSeparator(.hidden)
     }
 }
 
@@ -154,7 +247,7 @@ struct DirectoryView: View {
             }
             .pickerStyle(.segmented)
             .listRowBackground(Color.clear)
-            .listRowInsets(EdgeInsets())
+            .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 16))
 
             if !following {
                 if let failure {
@@ -203,6 +296,8 @@ struct DirectoryView: View {
             }
         }
         .listStyle(.insetGrouped)
+        .scrollContentBackground(.hidden)
+        .background(Color.canvas)
         .listSectionSpacing(16)
         .scrollDismissesKeyboard(.interactively)
         .navigationTitle("CNA 目录")
@@ -246,7 +341,13 @@ private struct PublisherRow: View {
         layout {
             // Keep the detail and follow actions independent inside a List row.
             Button(action: open) {
-                HStack(spacing: 8) {
+                HStack(spacing: 12) {
+                    Text(String(cna.shortName.prefix(2)).uppercased())
+                        .font(.system(.caption, design: .rounded, weight: .bold))
+                        .foregroundStyle(Color.intel)
+                        .frame(width: 36, height: 36)
+                        .background(Color.intel.opacity(0.1), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        .accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 4) {
                         Text(cna.shortName).font(.body.weight(.semibold))
                         if !cna.name.isEmpty && cna.name != cna.shortName {
@@ -278,6 +379,7 @@ struct HistoryView: View {
     @Environment(Library.self) private var library
     @Environment(\.calendar) private var calendar
     @State private var scope: HistoryScope = .all
+    @State private var query = ""
 
     enum HistoryScope: String, CaseIterable, Identifiable {
         case all = "全部"
@@ -285,6 +387,8 @@ struct HistoryView: View {
         case focus = "严重高危"
         var id: String { rawValue }
     }
+
+    private var word: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
 
     private var emptyMessage: String {
 #if PERSONAL_TEAM
@@ -297,14 +401,21 @@ struct HistoryView: View {
     }
 
     private var filtered: [NotificationRecord] {
-        library.history.values.filter { record in
+        let term = word
+        return library.history.values.filter { record in
+            let matchesScope: Bool
             switch scope {
-            case .all: return true
-            case .unread: return !record.isRead
+            case .all: matchesScope = true
+            case .unread: matchesScope = !record.isRead
             case .focus:
                 let band = Severity(record.severity)
-                return band == .critical || band == .high
+                matchesScope = band == .critical || band == .high
             }
+            guard matchesScope else { return false }
+            guard !term.isEmpty else { return true }
+            return record.cveId.localizedCaseInsensitiveContains(term)
+                || record.cna.localizedCaseInsensitiveContains(term)
+                || record.summary.localizedCaseInsensitiveContains(term)
         }.sorted { $0.receivedAt > $1.receivedAt }
     }
 
@@ -318,21 +429,35 @@ struct HistoryView: View {
         let entries = filtered
         let groups = Dictionary(grouping: entries) { calendar.startOfDay(for: $0.receivedAt) }
         let days = groups.keys.sorted(by: >)
+        let unreadTotal = library.history.values.filter { !$0.isRead }.count
         List {
+            if !library.history.isEmpty {
+                HStack(spacing: 8) {
+                    StatTile(value: "\(library.history.count)", label: "通知总数", tint: .intel, icon: "bell")
+                    StatTile(value: "\(unreadTotal)", label: "未读", tint: Severity.high.tint, icon: "envelope.badge")
+                    StatTile(value: "\(library.history.values.filter { Severity($0.severity) == .critical || Severity($0.severity) == .high }.count)",
+                             label: "严重高危", tint: Severity.critical.tint, icon: "exclamationmark.triangle.fill")
+                }
+                .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 4, trailing: 16))
+                .listRowBackground(Color.clear)
+                .listRowSeparator(.hidden)
+            }
             Picker("范围", selection: $scope) {
                 ForEach(HistoryScope.allCases) { Text($0.rawValue).tag($0) }
             }
             .pickerStyle(.segmented)
             .listRowBackground(Color.clear)
-            .listRowInsets(EdgeInsets())
+            .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 16))
 
             if entries.isEmpty {
                 if library.history.isEmpty {
                     CollectionEmptyState(symbol: "bell", title: "还没有通知", message: emptyMessage)
                 } else {
                     CollectionEmptyState(symbol: "line.3.horizontal.decrease.circle", title: "没有符合条件的通知",
-                                         message: "换个范围看看，或显示全部通知。", actionTitle: "显示全部") {
+                                         message: word.isEmpty ? "换个范围看看，或显示全部通知。" : "试试其他编号、CNA 或关键词。",
+                                         actionTitle: word.isEmpty ? "显示全部" : "清除搜索") {
                         scope = .all
+                        query = ""
                     }
                 }
             } else {
@@ -372,9 +497,12 @@ struct HistoryView: View {
             }
         }
         .listStyle(.insetGrouped)
+        .scrollContentBackground(.hidden)
+        .background(Color.canvas)
         .navigationTitle("通知历史")
+        .searchable(text: $query, prompt: "搜索编号、CNA 或摘要")
         .toolbar {
-            if library.history.values.contains(where: { !$0.isRead }) {
+            if unreadTotal > 0 {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("全部已读") { library.markAllRead() }
                 }
@@ -388,6 +516,7 @@ private struct HistoryRow: View {
     let cached: Bool
 
     var body: some View {
+        let band = Severity(entry.severity)
         VStack(alignment: .leading, spacing: 8) {
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 8) {
@@ -415,6 +544,11 @@ private struct HistoryRow: View {
             .foregroundStyle(.secondary)
         }
         .padding(.vertical, 6)
+        .padding(.leading, 11)
+        .background(alignment: .leading) {
+            Capsule().fill(band.tint.opacity(band == .critical || band == .high ? 0.85 : 0.25))
+                .frame(width: 3.5)
+        }
         .accessibilityElement(children: .combine)
     }
 

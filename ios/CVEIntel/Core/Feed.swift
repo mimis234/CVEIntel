@@ -30,6 +30,7 @@ struct FeedFilter: Equatable {
     var order: FeedOrder = .published
     /// Show only critical and high severity entries (P0/P1).
     var focus = false
+    var tier: RiskTier?
     var severity: Severity?
     var kevOnly = false
     var following = false
@@ -38,7 +39,7 @@ struct FeedFilter: Equatable {
 
     /// Focus is the default view, not a narrowing the user has to clear.
     var active: Bool {
-        severity != nil || kevOnly || following || unread || !term.isEmpty
+        tier != nil || severity != nil || kevOnly || following || unread || !term.isEmpty
     }
 
     var narrowed: Bool { active || focus }
@@ -47,6 +48,7 @@ struct FeedFilter: Equatable {
         let word = term.trimmingCharacters(in: .whitespacesAndNewlines)
         return entries.filter { item in
             (!focus || item.riskTier.focused)
+                && (tier == nil || item.riskTier == tier)
                 && (!kevOnly || item.kev == true)
                 && (!following || follows.contains(item.cna))
                 && (!unread || !read.contains(item.id))

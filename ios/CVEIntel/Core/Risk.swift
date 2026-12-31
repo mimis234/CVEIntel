@@ -48,6 +48,20 @@ enum Risk {
         return score
     }
 
+    /// Human readable reasons behind a risk priority score, shown on detail pages.
+    static func priorityFactors(cvss: Double?, kev: Bool?, epss: Double?, followed: Bool,
+                                published: Date?, now: Date = Date()) -> [String] {
+        var factors: [String] = []
+        if let cvss { factors.append(String(format: "CVSS %.1f", cvss)) }
+        if kev == true { factors.append("KEV +2.0") }
+        if let epss, epss > 0 { factors.append(String(format: "EPSS +%.2f", epss * 2)) }
+        if followed { factors.append("已关注 CNA +0.5") }
+        if let published, published <= now, now.timeIntervalSince(published) <= 7 * 86_400 {
+            factors.append("7 天内发布 +0.5")
+        }
+        return factors
+    }
+
     /// True when a revision makes the CVE more urgent than before.
     static func escalated(old: CVE, new: CVE) -> Bool {
         let before = tier(cvss: old.cvss, kev: old.kev, epss: old.epss)
