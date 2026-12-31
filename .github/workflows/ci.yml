@@ -104,6 +104,9 @@ jobs:
           persist-credentials: false
       - name: Test iOS app and SwiftData
         id: tests
+        # macos-15-intel 镜像未预装与 Xcode 16.4 匹配的 iOS 模拟器运行时；
+        # 需要模拟器测试时在仓库 Variables 里设置 RUN_IOS_TESTS=true。
+        if: vars.RUN_IOS_TESTS == 'true'
         env:
           RESULT_BUNDLE_PATH: ${{ runner.temp }}/CVEIntel.xcresult
         run: |
