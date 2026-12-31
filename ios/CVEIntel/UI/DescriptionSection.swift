@@ -1,5 +1,6 @@
 import SwiftUI
 import Translation
+import NaturalLanguage
 
 /// Shows the publisher's description and, on iOS 18 and later, an on-device
 /// Chinese translation below it. Translations are cached per CVE and source
@@ -76,8 +77,10 @@ private struct DescriptionSectionBody: View {
             let text = source
             let token = generation
             do {
-                // Prompts for the language pack the first time the pair is used.
-                try await session.prepareTranslation()
+                // `translate` prompts for the language pack itself the first
+                // time the pair is used. Do not call `prepareTranslation()`
+                // here: with a nil source language it always throws
+                // `unableToIdentifyLanguage` before any translation happens.
                 let response = try await session.translate(text)
                 await MainActor.run {
                     guard token == generation else { return }
@@ -88,10 +91,38 @@ private struct DescriptionSectionBody: View {
             } catch {
                 await MainActor.run {
                     guard token == generation else { return }
-                    phase = .failed(error.localizedDescription)
+                    phase = .failed(Self.message(for: error))
                 }
             }
         }
+    }
+
+    private static func message(for error: Error) -> String {
+        if TranslationError.unableToIdentifyLanguage ~= error {
+            return "无法识别这段描述的语言，请稍后重试。"
+        }
+        if TranslationError.notInstalled ~= error {
+            return "尚未下载中文语言包。请在系统弹出的提示中允许下载，完成后重试。"
+        }
+        if TranslationError.unsupportedLanguagePairing ~= error {
+            return "系统不支持该语言到中文的翻译。"
+        }
+        if TranslationError.unsupportedSourceLanguage ~= error {
+            return "系统不支持这段描述的源语言。"
+        }
+        if TranslationError.unsupportedTargetLanguage ~= error {
+            return "系统不支持所选的中文变体。"
+        }
+        if TranslationError.alreadyCancelled ~= error {
+            return "翻译已取消，可重试。"
+        }
+        if TranslationError.nothingToTranslate ~= error {
+            return "没有可翻译的内容。"
+        }
+        if TranslationError.internalError ~= error {
+            return "系统翻译引擎出错，请重试。"
+        }
+        return error.localizedDescription
     }
 
     @ViewBuilder private var translateRow: some View {
@@ -134,14 +165,48 @@ private struct DescriptionSectionBody: View {
     private func start() {
         guard needsTranslation else { return }
         phase = .running
-        if config == nil {
-            config = TranslationSession.Configuration(
-                source: nil,
-                target: Locale.Language(identifier: target)
-            )
-        } else {
-            // Re-runs the translation task with the current text and language pair.
-            config?.invalidate()
+        let text = source
+        let preferTraditional = target == "zh-Hant"
+        Task { @MainActor in
+            let targetLanguage = await TranslationLanguages.chineseTarget(preferTraditional: preferTraditional)
+            let sourceLanguage = TranslationLanguages.detectSource(text)
+            if config != nil {
+                config?.source = sourceLanguage
+                config?.target = targetLanguage
+                // Re-runs the translation task with the current text and pair.
+                config?.invalidate()
+            } else {
+                config = TranslationSession.Configuration(source: sourceLanguage, target: targetLanguage)
+            }
         }
+    }
+}
+
+/// Resolves the language pair handed to `TranslationSession`. Kept outside the
+/// view so the view body stays small and the logic is easy to reason about.
+@available(iOS 18.0, *)
+private enum TranslationLanguages {
+    /// Best-effort source language of the description. Returning nil lets the
+    /// framework identify it from the text itself.
+    static func detectSource(_ text: String) -> Locale.Language? {
+        let recognizer = NLLanguageRecognizer()
+        recognizer.processString(text)
+        guard let code = recognizer.dominantLanguage?.rawValue else { return nil }
+        return Locale.Language(identifier: code)
+    }
+
+    /// Picks the Chinese variant the system actually supports instead of
+    /// assuming an identifier, and falls back to the BCP-47 tag.
+    static func chineseTarget(preferTraditional: Bool) async -> Locale.Language {
+        let fallback = Locale.Language(identifier: preferTraditional ? "zh-Hant" : "zh-Hans")
+        let supported = (try? await LanguageAvailability().supportedLanguages) ?? []
+        let marker = preferTraditional ? "hant" : "hans"
+        if let match = supported.first(where: { language in
+            let id = language.maximalIdentifier.lowercased()
+            return id.hasPrefix("zh") && id.contains(marker)
+        }) {
+            return match
+        }
+        return supported.first(where: { $0.maximalIdentifier.lowercased().hasPrefix("zh") }) ?? fallback
     }
 }
