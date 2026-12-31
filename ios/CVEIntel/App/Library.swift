@@ -14,11 +14,14 @@ import SwiftData
     private(set) var follows: [String: FollowedCNA] = [:]
     private(set) var read: Set<String> = []
     private(set) var history: [String: NotificationRecord] = [:]
+    private(set) var translations: [String: String] = [:]
+    @ObservationIgnored private var translationRecords: [String: CachedTranslation] = [:]
     var failure: String?
     var pushed: PushNotice?
 
     static func makeContainer(inMemory: Bool = false) throws -> ModelContainer {
-        let schema = Schema([StoredCVE.self, ReadCVE.self, FollowedCNA.self, NotificationRecord.self, AppSettings.self])
+        let schema = Schema([StoredCVE.self, ReadCVE.self, FollowedCNA.self, NotificationRecord.self,
+                             CachedTranslation.self, AppSettings.self])
         return try ModelContainer(for: schema, configurations: [
             ModelConfiguration(schema: schema, isStoredInMemoryOnly: inMemory, cloudKitDatabase: .none)
         ])
@@ -42,6 +45,10 @@ import SwiftData
         for item in try context.fetch(FetchDescriptor<StoredCVE>()) { stored[item.cveId] = item }
         for cna in try context.fetch(FetchDescriptor<FollowedCNA>()) { follows[cna.key] = cna }
         for item in try context.fetch(FetchDescriptor<NotificationRecord>()) { history[item.cveId] = item }
+        for item in try context.fetch(FetchDescriptor<CachedTranslation>()) {
+            translationRecords[item.key] = item
+            translations[item.key] = item.text
+        }
         read = Set(try context.fetch(FetchDescriptor<ReadCVE>()).map(\.cveId))
     }
 
@@ -176,6 +183,47 @@ import SwiftData
     func saveRules() {
         if settings.notificationsEnabled { settings.needsSync = true }
         if save(), settings.notificationsEnabled { subscriptionChanged?() }
+    }
+
+    func translation(for id: String, source: String) -> String? {
+        translations[CachedTranslation.key(id: id, source: source)]
+    }
+
+    func cacheTranslation(id: String, source: String, text: String) {
+        let key = CachedTranslation.key(id: id, source: source)
+        let now = Date()
+        if let record = translationRecords[key] {
+            record.text = text
+            record.savedAt = now
+        } else {
+            let record = CachedTranslation(key: key, cveId: id, text: text)
+            context.insert(record)
+            translationRecords[key] = record
+        }
+        // Keep the cache bounded; drop the least recently used entries first.
+        let limit = 400
+        if translationRecords.count > limit {
+            let overflow = translationRecords.values.sorted { $0.savedAt < $1.savedAt }
+                .prefix(translationRecords.count - limit)
+            for record in overflow {
+                context.delete(record)
+                translationRecords.removeValue(forKey: record.key)
+                translations.removeValue(forKey: record.key)
+            }
+        }
+        if save() {
+            translations[key] = text
+        } else {
+            // The context was rolled back; rebuild the in-memory view of it.
+            translationRecords.removeAll()
+            translations.removeAll()
+            if let items = try? context.fetch(FetchDescriptor<CachedTranslation>()) {
+                for item in items {
+                    translationRecords[item.key] = item
+                    translations[item.key] = item.text
+                }
+            }
+        }
     }
 
     func subscription(token: String?) -> Subscription {

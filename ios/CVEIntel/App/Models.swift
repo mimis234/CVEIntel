@@ -70,6 +70,27 @@ import SwiftData
     }
 }
 
+@Model final class CachedTranslation {
+    @Attribute(.unique) var key: String
+    var cveId: String
+    var text: String
+    var savedAt: Date
+
+    init(key: String, cveId: String, text: String) {
+        self.key = key
+        self.cveId = cveId
+        self.text = text
+        savedAt = Date()
+    }
+
+    /// Keyed by CVE ID and a stable fingerprint of the source text, so an
+    /// updated publisher description is translated again instead of reusing
+    /// a stale translation.
+    static func key(id: String, source: String) -> String {
+        TranslationCacheKey.make(id: id, source: source)
+    }
+}
+
 @Model final class AppSettings {
     @Attribute(.unique) var key: String
     var notificationsEnabled: Bool
@@ -83,6 +104,7 @@ import SwiftData
     var quietEnd: Int = 480
     var quietTimeZone: String = "Asia/Shanghai"
     var preferCVEServices: Bool = false
+    var autoTranslate: Bool = true
 
     init() {
         key = "local"

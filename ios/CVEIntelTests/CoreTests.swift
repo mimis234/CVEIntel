@@ -135,6 +135,24 @@ final class CoreTests: XCTestCase {
         XCTAssertNil(PushNotice(payload, date: now))
     }
 
+    func testDescriptionLanguageDetectionAndTarget() {
+        XCTAssertTrue(DescriptionLanguage.isChinese("XZ Utils 5.6.0 版本中存在后门，攻击者可远程执行代码。"))
+        XCTAssertFalse(DescriptionLanguage.isChinese("XZ Utils before 5.6.2 contains a backdoor that allows remote code execution."))
+        XCTAssertFalse(DescriptionLanguage.isChinese("The 漏洞 field in this English sentence should not count as Chinese."))
+        XCTAssertFalse(DescriptionLanguage.isChinese("この脆弱性により、リモートでコードが実行される可能性があります。"))
+        XCTAssertFalse(DescriptionLanguage.isChinese("이 취약점은 원격 코드 실행을 허용합니다."))
+        XCTAssertFalse(DescriptionLanguage.isChinese(""))
+        XCTAssertEqual(DescriptionLanguage.targetIdentifier(preferred: ["zh-Hant-TW", "en-US"]), "zh-Hant")
+        XCTAssertEqual(DescriptionLanguage.targetIdentifier(preferred: ["zh-HK"]), "zh-Hant")
+        XCTAssertEqual(DescriptionLanguage.targetIdentifier(preferred: ["zh-Hans-CN"]), "zh-Hans")
+        XCTAssertEqual(DescriptionLanguage.targetIdentifier(preferred: ["en-US", "zh-Hant"]), "zh-Hant")
+        XCTAssertEqual(DescriptionLanguage.targetIdentifier(preferred: ["en-US"]), "zh-Hans")
+        XCTAssertEqual(TranslationCacheKey.make(id: "CVE-2024-1001", source: "A"),
+                       TranslationCacheKey.make(id: "CVE-2024-1001", source: "A"))
+        XCTAssertNotEqual(TranslationCacheKey.make(id: "CVE-2024-1001", source: "A"),
+                          TranslationCacheKey.make(id: "CVE-2024-1001", source: "B"))
+    }
+
     func testRefreshPreservesSupplementaryValuesOnlyForSameRevision() {
         var saved = sample
         saved.ratings = ["CVSS:3.1 / 9.5"]

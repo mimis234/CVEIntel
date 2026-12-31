@@ -32,12 +32,7 @@ struct DetailView: View {
             if let item {
                 heading(item)
                 metrics(item)
-                Section("漏洞描述") {
-                    Text(item.summary.isEmpty ? "发布方未提供描述。" : item.summary)
-                        .lineSpacing(5)
-                        .padding(.vertical, 5)
-                        .textSelection(.enabled)
-                }
+                DescriptionSection(id: id, summary: item.summary)
                 classifications(item)
                 if library.isFavorite(id) {
                     Section {

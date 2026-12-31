@@ -69,6 +69,20 @@ struct SettingsView: View {
                 }
 #endif
             }
+            Section {
+                if #available(iOS 18.0, *) {
+                    Toggle("自动翻译漏洞描述", isOn: Binding(get: { settings.autoTranslate }, set: { value in
+                        settings.autoTranslate = value
+                        library.save()
+                    }))
+                } else {
+                    Text("中文翻译需要 iOS 18 或更高版本。").font(.footnote).foregroundStyle(.secondary)
+                }
+            } header: {
+                Text("中文翻译")
+            } footer: {
+                Text("使用系统设备端翻译，内容不会离开设备；首次翻译需下载语言包。译文仅供参考，以原文为准。关闭后仍可在详情页手动点按翻译。")
+            }
             Section("本机存储") {
                 LabeledContent("收藏详情", value: "\(library.stored.values.filter { $0.favoriteAt != nil }.count) 条")
                 LabeledContent("详情快照", value: ByteCountFormatter.string(
