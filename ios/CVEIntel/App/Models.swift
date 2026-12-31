@@ -158,6 +158,7 @@ enum ActivityGroup: String, CaseIterable, Identifiable {
     case rule = "规则"
     case notice = "通知"
     case data = "数据"
+    case other = "其他"
 
     var id: String { rawValue }
 }
