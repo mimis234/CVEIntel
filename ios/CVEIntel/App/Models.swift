@@ -111,5 +111,97 @@ import SwiftData
         notificationsEnabled = false
         workerOrigin = ""
         needsSync = false
+        // Focus on high and critical by default; existing installs keep their choice.
+        minimumScore = 7
+    }
+}
+
+/// Kinds of local audit events. High frequency browsing is tracked separately by
+/// `ReadCVE`, so this log only records deliberate actions and state changes.
+enum ActivityKind: String, CaseIterable {
+    case favorite, unfavorite, annotate, follow, unfollow, rule, notice, escalated
+    case export, importData, prune, other
+
+    var title: String {
+        switch self {
+        case .favorite: return "收藏"
+        case .unfavorite: return "取消收藏"
+        case .annotate: return "标签备注"
+        case .follow: return "关注 CNA"
+        case .unfollow: return "取消关注"
+        case .rule: return "通知规则"
+        case .notice: return "收到通知"
+        case .escalated: return "风险升级"
+        case .export: return "导出备份"
+        case .importData: return "导入备份"
+        case .prune: return "清理记录"
+        case .other: return "其他"
+        }
+    }
+
+    var group: ActivityGroup {
+        switch self {
+        case .escalated: return .risk
+        case .favorite, .unfavorite, .annotate: return .collection
+        case .follow, .unfollow, .rule: return .rule
+        case .notice: return .notice
+        case .export, .importData, .prune: return .data
+        case .other: return .other
+        }
+    }
+}
+
+enum ActivityGroup: String, CaseIterable, Identifiable {
+    case all = "全部"
+    case risk = "风险升级"
+    case collection = "收藏"
+    case rule = "规则"
+    case notice = "通知"
+    case data = "数据"
+
+    var id: String { rawValue }
+}
+
+@Model final class ActivityRecord {
+    @Attribute(.unique) var recordId: String
+    var at: Date
+    var kind: String
+    var cveId: String
+    var cna: String
+    var title: String
+    var detail: String
+
+    init(kind: ActivityKind, cveId: String = "", cna: String = "", title: String, detail: String = "") {
+        recordId = UUID().uuidString
+        at = Date()
+        self.kind = kind.rawValue
+        self.cveId = cveId
+        self.cna = cna
+        self.title = title
+        self.detail = detail
+    }
+
+    var value: ActivityKind { ActivityKind(rawValue: kind) ?? .other }
+}
+
+/// Archived revision of a cached CVE snapshot, kept so the app can show what
+/// changed and detect risk escalations.
+@Model final class SnapshotRevision {
+    @Attribute(.unique) var key: String
+    var cveId: String
+    var capturedAt: Date
+    var revision: Date?
+    var digest: String
+    var changed: String
+    var snapshot: Data
+
+    init(key: String, cveId: String, revision: Date?, digest: String, changed: String, snapshot: Data) {
+        self.key = key
+        self.cveId = cveId
+        capturedAt = Date()
+        self.revision = revision
+        self.digest = digest
+        self.changed = changed
+        self.snapshot = snapshot
     }
 }

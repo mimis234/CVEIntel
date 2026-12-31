@@ -51,6 +51,29 @@ struct SeverityBadge: View {
     }
 }
 
+struct RiskBadge: View {
+    let tier: RiskTier
+
+    var body: some View {
+        Text("\(tier.badge) \(tier.title)")
+            .font(.system(.caption2, design: .rounded, weight: .bold))
+            .foregroundStyle(tint)
+            .padding(.vertical, 3).padding(.horizontal, 6)
+            .background(tint.opacity(0.12), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+            .fixedSize()
+            .accessibilityLabel("处置优先级 \(tier.badge) \(tier.title)")
+    }
+
+    private var tint: Color {
+        switch tier {
+        case .p0: return Severity.critical.tint
+        case .p1: return Severity.high.tint
+        case .p2: return Severity.medium.tint
+        case .p3: return Severity.low.tint
+        }
+    }
+}
+
 struct CVERow: View {
     @Environment(Library.self) private var library
     let item: CVE
@@ -103,7 +126,10 @@ struct CVERow: View {
     }
 
     private var badge: some View {
-        SeverityBadge(severity: Severity(item.severity), score: item.cvss == nil ? nil : item.scoreText)
+        HStack(spacing: 6) {
+            if item.riskTier.focused { RiskBadge(tier: item.riskTier) }
+            SeverityBadge(severity: Severity(item.severity), score: item.cvss == nil ? nil : item.scoreText)
+        }
     }
 
     private var source: some View {

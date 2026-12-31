@@ -6,10 +6,18 @@ struct FeedView: View {
     var cna: CNA?
     @State private var query = ""
     @State private var submitted = ""
-    @State private var filter = FeedFilter()
+    @State private var filter: FeedFilter
     @State private var showTextFilter = false
     @State private var searchResults = FeedSession()
     @State private var searchTask: Task<Void, Never>?
+
+    init(search: Bool = false, cna: CNA? = nil) {
+        self.search = search
+        self.cna = cna
+        // The home feed opens on the focused view: critical and high only, risk first.
+        let focused = cna == nil && !search
+        _filter = State(initialValue: FeedFilter(order: focused ? .risk : .published, focus: focused))
+    }
 
     private var session: FeedSession { search ? searchResults : library.latest }
     private var pages: FeedPages { session.preview ?? session.pages }
@@ -129,11 +137,15 @@ struct FeedView: View {
                     }
                     if items.isEmpty && !session.loading && session.error == nil && session.refreshed != nil {
                         ContentUnavailableView(
-                            filter.active ? "暂无符合条件的记录" : "未找到记录",
+                            filter.narrowed ? "暂无符合条件的记录" : "未找到记录",
                             systemImage: "text.magnifyingglass",
                             description: Text(emptyHint)
                         )
-                        if filter.active { Button("清除筛选") { clearFilters() } }
+                        if filter.focus && !filter.active {
+                            Button("查看全部等级") { filter.focus = false }
+                        } else if filter.active {
+                            Button("清除筛选") { clearFilters() }
+                        }
                     }
                     if let error = session.error {
                         RetryRow(message: error) { Task { await load(session.failedOffset) } }
@@ -196,6 +208,7 @@ struct FeedView: View {
 
     private var emptyHint: String {
         if pages.next != nil { return "已加载的记录中没有匹配项。可继续加载下一页。" }
+        if filter.focus && !filter.active { return "当前只看严重和高危。可切换到全部等级，或下拉刷新。" }
         if cna != nil { return "近期新增记录中暂未找到该 CNA 发布的漏洞。" }
         return search ? "请尝试完整的 CVE 编号或英文关键词。" : "下拉刷新以查看最新情报。"
     }
@@ -229,7 +242,12 @@ struct FeedView: View {
     private var quickFilters: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
-                chip("全部", selected: !filter.active) { clearFilters() }
+                if home {
+                    chip("重点", icon: "exclamationmark.triangle.fill", selected: filter.focus) { filter.focus.toggle() }
+                    chip("全部", selected: !filter.focus && !filter.active) { showAll() }
+                } else {
+                    chip("全部", selected: !filter.active) { clearFilters() }
+                }
                 chip("KEV", icon: "bolt.fill", selected: filter.kevOnly) { filter.kevOnly.toggle() }
                 if !search { chip("已关注", icon: "star", selected: filter.following) { filter.following.toggle() } }
                 chip("未读", icon: "envelope", selected: filter.unread) { filter.unread.toggle() }
@@ -243,8 +261,18 @@ struct FeedView: View {
         .listRowSeparator(.hidden)
     }
 
+    private var defaultFilter: FeedFilter {
+        let focused = cna == nil && !search
+        return FeedFilter(order: focused ? .risk : .published, focus: focused)
+    }
+
     private func clearFilters() {
-        filter = FeedFilter(order: filter.order)
+        filter = FeedFilter(order: filter.order, focus: filter.focus)
+        showTextFilter = false
+    }
+
+    private func showAll() {
+        filter = FeedFilter(order: filter.order, focus: false)
         showTextFilter = false
     }
 
@@ -278,7 +306,7 @@ struct FeedView: View {
             if !search && cna == nil { Toggle("仅已关注 CNA", isOn: $filter.following) }
             Toggle("仅未读", isOn: $filter.unread)
             Button("按 CNA、厂商、产品或 CWE 筛选") { showTextFilter = true }
-            Button("重置") { filter = FeedFilter(); showTextFilter = false }
+            Button("重置") { filter = defaultFilter; showTextFilter = false }
         } label: {
             Image(systemName: filter.active ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
                 .accessibilityLabel("排序与筛选")

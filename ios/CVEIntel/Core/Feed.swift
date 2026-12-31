@@ -22,31 +22,48 @@ enum Severity: String, CaseIterable, Identifiable {
 
 enum FeedOrder: String, CaseIterable, Identifiable {
     case published = "最新发布", updated = "最近更新", score = "CVSS 最高", epss = "EPSS 最高"
+    case risk = "风险优先"
     var id: String { rawValue }
 }
 
 struct FeedFilter: Equatable {
     var order: FeedOrder = .published
+    /// Show only critical and high severity entries (P0/P1).
+    var focus = false
     var severity: Severity?
     var kevOnly = false
     var following = false
     var unread = false
     var term = ""
 
+    /// Focus is the default view, not a narrowing the user has to clear.
     var active: Bool {
         severity != nil || kevOnly || following || unread || !term.isEmpty
     }
 
-    func apply(to entries: [CVE], follows: Set<String>, read: Set<String>) -> [CVE] {
+    var narrowed: Bool { active || focus }
+
+    func apply(to entries: [CVE], follows: Set<String>, read: Set<String>, now: Date = Date()) -> [CVE] {
         let word = term.trimmingCharacters(in: .whitespacesAndNewlines)
         return entries.filter { item in
-            (!kevOnly || item.kev == true)
+            (!focus || item.riskTier.focused)
+                && (!kevOnly || item.kev == true)
                 && (!following || follows.contains(item.cna))
                 && (!unread || !read.contains(item.id))
                 && (severity == nil || Severity(item.severity) == severity)
                 && (word.isEmpty || item.matches(word))
         }.sorted { left, right in
             switch order {
+            case .risk:
+                let leftScore = Risk.priority(cvss: left.cvss, kev: left.kev, epss: left.epss,
+                                              followed: follows.contains(left.cna), published: left.published, now: now)
+                let rightScore = Risk.priority(cvss: right.cvss, kev: right.kev, epss: right.epss,
+                                               followed: follows.contains(right.cna), published: right.published, now: now)
+                if leftScore != rightScore { return leftScore > rightScore }
+                if left.published != right.published {
+                    return (left.published ?? .distantPast) > (right.published ?? .distantPast)
+                }
+                return left.id > right.id
             case .score where left.cvss != right.cvss: return (left.cvss ?? -1) > (right.cvss ?? -1)
             case .epss where left.epss != right.epss: return (left.epss ?? -1) > (right.epss ?? -1)
             case .updated where left.updated != right.updated:

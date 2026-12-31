@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 import UserNotifications
 
 struct SettingsView: View {
@@ -6,6 +7,9 @@ struct SettingsView: View {
     @EnvironmentObject private var push: PushController
     @State private var requesting = false
     @State private var confirmClear = false
+    @State private var exportURL: URL?
+    @State private var showImport = false
+    @State private var importSummary: String?
     private var settings: AppSettings { library.settings }
 #if DEBUG && targetEnvironment(simulator)
     @State private var permissionStatus = ""
@@ -91,6 +95,27 @@ struct SettingsView: View {
                     .disabled(!library.stored.values.contains { $0.fromNotification })
             }
             Section {
+                NavigationLink {
+                    RecordsView()
+                } label: {
+                    LabeledContent("活动记录", value: "\(library.activity.count) 条")
+                }
+                if let exportURL {
+                    ShareLink(item: exportURL) {
+                        Label("导出备份", systemImage: "square.and.arrow.up")
+                    }
+                }
+                Button {
+                    showImport = true
+                } label: {
+                    Label("导入备份", systemImage: "square.and.arrow.down")
+                }
+            } header: {
+                Text("记录与数据")
+            } footer: {
+                Text("备份文件包含收藏、标签、备注、关注规则、通知设置和最近的活动记录，不包含同步密钥与设备令牌。导入按时间合并，不会删除本机更新的数据。")
+            }
+            Section {
                 NavigationLink("数据源与连接检查") { SourceView() }
                 NavigationLink("隐私与免责声明") { LegalView() }
             }
@@ -110,6 +135,27 @@ struct SettingsView: View {
 #endif
         }
         .navigationTitle("设置")
+        .onAppear { exportURL = try? library.writeBackupFile() }
+        .fileImporter(isPresented: $showImport, allowedContentTypes: [.json]) { result in
+            switch result {
+            case .success(let url):
+                let scoped = url.startAccessingSecurityScopedResource()
+                defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+                do {
+                    let data = try Data(contentsOf: url)
+                    importSummary = "导入完成：\(try library.importBackup(data))"
+                } catch {
+                    importSummary = "导入失败：\(error.localizedDescription)"
+                }
+            case .failure(let error):
+                importSummary = "导入失败：\(error.localizedDescription)"
+            }
+        }
+        .alert("导入备份", isPresented: Binding(get: { importSummary != nil }, set: { if !$0 { importSummary = nil } })) {
+            Button("好") { importSummary = nil }
+        } message: {
+            Text(importSummary ?? "")
+        }
         .confirmationDialog("清理通知详情缓存？", isPresented: $confirmClear, titleVisibility: .visible) {
             Button("清理缓存", role: .destructive, action: library.clearNotificationCache)
             Button("取消", role: .cancel) {}

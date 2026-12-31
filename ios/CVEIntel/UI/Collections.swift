@@ -277,6 +277,14 @@ private struct PublisherRow: View {
 struct HistoryView: View {
     @Environment(Library.self) private var library
     @Environment(\.calendar) private var calendar
+    @State private var scope: HistoryScope = .all
+
+    enum HistoryScope: String, CaseIterable, Identifiable {
+        case all = "全部"
+        case unread = "未读"
+        case focus = "严重高危"
+        var id: String { rawValue }
+    }
 
     private var emptyMessage: String {
 #if PERSONAL_TEAM
@@ -288,6 +296,18 @@ struct HistoryView: View {
 #endif
     }
 
+    private var filtered: [NotificationRecord] {
+        library.history.values.filter { record in
+            switch scope {
+            case .all: return true
+            case .unread: return !record.isRead
+            case .focus:
+                let band = Severity(record.severity)
+                return band == .critical || band == .high
+            }
+        }.sorted { $0.receivedAt > $1.receivedAt }
+    }
+
     private func dayTitle(_ day: Date) -> String {
         if calendar.isDateInToday(day) { return "今天" }
         if calendar.isDateInYesterday(day) { return "昨天" }
@@ -295,12 +315,26 @@ struct HistoryView: View {
     }
 
     var body: some View {
-        let entries = library.history.values.sorted { $0.receivedAt > $1.receivedAt }
+        let entries = filtered
         let groups = Dictionary(grouping: entries) { calendar.startOfDay(for: $0.receivedAt) }
         let days = groups.keys.sorted(by: >)
         List {
+            Picker("范围", selection: $scope) {
+                ForEach(HistoryScope.allCases) { Text($0.rawValue).tag($0) }
+            }
+            .pickerStyle(.segmented)
+            .listRowBackground(Color.clear)
+            .listRowInsets(EdgeInsets())
+
             if entries.isEmpty {
-                CollectionEmptyState(symbol: "bell", title: "还没有通知", message: emptyMessage)
+                if library.history.isEmpty {
+                    CollectionEmptyState(symbol: "bell", title: "还没有通知", message: emptyMessage)
+                } else {
+                    CollectionEmptyState(symbol: "line.3.horizontal.decrease.circle", title: "没有符合条件的通知",
+                                         message: "换个范围看看，或显示全部通知。", actionTitle: "显示全部") {
+                        scope = .all
+                    }
+                }
             } else {
                 ForEach(days, id: \.self) { day in
                     let records = groups[day] ?? []
@@ -311,6 +345,13 @@ struct HistoryView: View {
                                 DetailView(id: entry.cveId, fromNotification: true)
                             } label: {
                                 HistoryRow(entry: entry, cached: library.stored[entry.cveId] != nil)
+                            }
+                            .swipeActions(edge: .trailing) {
+                                Button(role: .destructive) {
+                                    library.removeNotice(entry.cveId)
+                                } label: {
+                                    Label("删除", systemImage: "trash")
+                                }
                             }
                         }
                     } header: {
@@ -332,6 +373,13 @@ struct HistoryView: View {
         }
         .listStyle(.insetGrouped)
         .navigationTitle("通知历史")
+        .toolbar {
+            if library.history.values.contains(where: { !$0.isRead }) {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("全部已读") { library.markAllRead() }
+                }
+            }
+        }
     }
 }
 

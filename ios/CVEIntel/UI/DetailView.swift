@@ -33,6 +33,7 @@ struct DetailView: View {
                 heading(item)
                 metrics(item)
                 DescriptionSection(id: id, summary: item.summary)
+                if !library.snapshotRevisions(for: id).isEmpty { revisions(item) }
                 classifications(item)
                 if library.isFavorite(id) {
                     Section {
@@ -192,9 +193,10 @@ struct DetailView: View {
     private func metrics(_ item: CVE) -> some View {
         Section {
             VStack(alignment: .leading, spacing: 14) {
-                HStack {
+                HStack(spacing: 6) {
                     Text("风险指标").font(.headline).accessibilityAddTraits(.isHeader)
-                    Spacer()
+                    Spacer(minLength: 0)
+                    RiskBadge(tier: item.riskTier)
                     SeverityBadge(severity: Severity(item.severity))
                 }
                 ViewThatFits(in: .horizontal) {
@@ -300,6 +302,32 @@ struct DetailView: View {
             Section("发布方修复建议") {
                 ForEach(item.solutions, id: \.self) { advice in Text(advice).textSelection(.enabled) }
             }
+        }
+    }
+
+    private func revisions(_ item: CVE) -> some View {
+        let list = library.snapshotRevisions(for: id)
+        return Section {
+            ForEach(list, id: \.key) { revision in
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 8) {
+                        Text(revision.capturedAt.formatted(date: .abbreviated, time: .shortened))
+                            .font(.caption).foregroundStyle(.secondary)
+                        Spacer(minLength: 0)
+                        if revision.changed.contains("KEV") || revision.changed.contains("CVSS") {
+                            Label("风险变化", systemImage: "arrow.up.right.circle.fill")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(Severity.critical.tint)
+                        }
+                    }
+                    Text(revision.changed).font(.subheadline)
+                }
+                .padding(.vertical, 2)
+            }
+        } header: {
+            Text("更新记录 · \(list.count) 个历史版本")
+        } footer: {
+            Text("保留最近的历史快照，用于对比发布方修订；风险升级会同时记入活动记录。")
         }
     }
 

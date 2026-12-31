@@ -168,4 +168,57 @@ final class CoreTests: XCTestCase {
         XCTAssertTrue(revised.ratings.isEmpty)
         XCTAssertTrue(revised.cpes.isEmpty)
     }
+
+    func testRiskTierBoundaries() {
+        XCTAssertEqual(Risk.tier(cvss: 9.0, kev: false, epss: 0), .p0)
+        XCTAssertEqual(Risk.tier(cvss: 5.0, kev: true, epss: 0), .p0)
+        XCTAssertEqual(Risk.tier(cvss: 7.0, kev: false, epss: 0.5), .p0)
+        XCTAssertEqual(Risk.tier(cvss: 7.0, kev: false, epss: 0.49), .p1)
+        XCTAssertEqual(Risk.tier(cvss: 8.9, kev: false, epss: nil), .p1)
+        XCTAssertEqual(Risk.tier(cvss: 6.9, kev: false, epss: nil), .p2)
+        XCTAssertEqual(Risk.tier(cvss: 4.0, kev: nil, epss: nil), .p2)
+        XCTAssertEqual(Risk.tier(cvss: 3.9, kev: nil, epss: nil), .p3)
+        XCTAssertEqual(Risk.tier(cvss: nil, kev: nil, epss: nil), .p3)
+        XCTAssertTrue(RiskTier.p0.focused)
+        XCTAssertTrue(RiskTier.p1.focused)
+        XCTAssertFalse(RiskTier.p2.focused)
+    }
+
+    func testFocusFilterAndRiskOrdering() {
+        let critical = CVE(id: "CVE-2024-2001", cvss: 9.8, kev: false, epss: 0.1)
+        let high = CVE(id: "CVE-2024-2002", cvss: 7.5, kev: false, epss: 0.1)
+        let medium = CVE(id: "CVE-2024-2003", cvss: 5.0, kev: false, epss: 0.1)
+        let unrated = CVE(id: "CVE-2024-2004")
+        let filter = FeedFilter(order: .risk, focus: true)
+        XCTAssertEqual(filter.apply(to: [medium, high, critical, unrated], follows: [], read: []).map(\.id),
+                       ["CVE-2024-2001", "CVE-2024-2002"])
+        let all = FeedFilter(order: .risk, focus: false)
+            .apply(to: [medium, unrated, high, critical], follows: [], read: [])
+        XCTAssertEqual(all.map(\.id), ["CVE-2024-2001", "CVE-2024-2002", "CVE-2024-2003", "CVE-2024-2004"])
+        let kevLow = CVE(id: "CVE-2024-2005", cvss: 3.1, kev: true)
+        XCTAssertTrue(FeedFilter(order: .risk, focus: true)
+            .apply(to: [medium, kevLow], follows: [], read: []).contains { $0.id == kevLow.id })
+    }
+
+    func testSnapshotDiffAndEscalation() {
+        var old = CVE(id: "CVE-2024-3001", summary: "Old text", cvss: 6.5, kev: false, epss: 0.02)
+        var new = old
+        new.cvss = 8.1
+        new.kev = true
+        new.epss = 0.4
+        new.summary = "New text"
+        let changes = SnapshotDiff.changes(old: old, new: new)
+        XCTAssertTrue(changes.contains("CVSS 6.5 → 8.1"))
+        XCTAssertTrue(changes.contains("新增 KEV 收录"))
+        XCTAssertTrue(changes.contains("漏洞描述已更新"))
+        XCTAssertTrue(Risk.escalated(old: old, new: new))
+        XCTAssertFalse(Risk.escalated(old: new, new: new))
+
+        old.cvss = 8.1
+        old.kev = true
+        old.epss = 0.4
+        old.summary = "New text"
+        XCTAssertTrue(SnapshotDiff.changes(old: old, new: new).isEmpty)
+        XCTAssertEqual(SnapshotDiff.summary(old: old, new: new), "内容已更新")
+    }
 }
